@@ -1,8 +1,13 @@
+import os
 import sqlite3
+import threading
+from flask import Flask
 from aiogram import Bot, Dispatcher, executor, types
 
+# ===== ЗАМЕНИ ЭТИ ДВЕ СТРОКИ =====
 BOT_TOKEN = "9297937976:AAHijJrbnwZunHLFNH4IB8kNpk3sst9Xkj4"
 ADMIN_ID = 1103932791
+# =================================
 
 bot = Bot(token=BOT_TOKEN, parse_mode=types.ParseMode.HTML)
 dp = Dispatcher(bot)
@@ -60,6 +65,21 @@ async def save_app(m: types.Message):
         print("Админ не уведомлён:", e)
 
 
-if __name__ == "__main__":
+# ===== ВЕБ-ЗАГЛУШКА ДЛЯ RENDER =====
+app = Flask(__name__)
+
+
+@app.route("/")
+def health():
+    return "Bot is running"
+
+
+def run_bot():
     print("Бот запущен...")
     executor.start_polling(dp, skip_updates=True)
+
+
+if __name__ == "__main__":
+    threading.Thread(target=run_bot, daemon=True).start()
+    port = int(os.environ.get("PORT", 10000))
+    app.run(host="0.0.0.0", port=port)
