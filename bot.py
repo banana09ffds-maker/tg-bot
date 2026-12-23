@@ -7,8 +7,8 @@ from flask import Flask
 from aiogram import Bot, Dispatcher, executor, types
 
 # ===== ЗАМЕНИ ЭТИ ДВЕ СТРОКИ =====
-BOT_TOKEN = "ВСТАВЬ_ТОКЕН"
-ADMIN_ID = 123456789
+BOT_TOKEN = "9297937976:AAHijJrbnwZunHLFNH4IB8kNpk3sst9Xkj4"
+ADMIN_ID = 1103932791
 # =================================
 
 bot = Bot(token=BOT_TOKEN, parse_mode=types.ParseMode.HTML)
