@@ -2,7 +2,9 @@ import os
 import sqlite3
 import threading
 import asyncio
-from datetime import datetime
+import time
+import requests
+from datetime import datetime, timedelta
 from flask import Flask
 from aiogram import Bot, Dispatcher, executor, types
 
@@ -30,6 +32,7 @@ CREATE TABLE IF NOT EXISTS users (
 cur.execute("""
 CREATE TABLE IF NOT EXISTS offers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    category TEXT DEFAULT 'Основное',
     title TEXT,
     price TEXT,
     hold TEXT,
@@ -57,22 +60,32 @@ CREATE TABLE IF NOT EXISTS history (
 """)
 conn.commit()
 
+# миграция на случай старой базы (добавляем category)
+try:
+    cur.execute("ALTER TABLE offers ADD COLUMN category TEXT DEFAULT 'Основное'")
+    conn.commit()
+except Exception:
+    pass
+
 cur.execute("SELECT COUNT(*) FROM offers")
 if cur.fetchone()[0] == 0:
     demo = [
-        ("Альфа-Банк · 60$", "60$", "3–4 ч", "Пришлите номер +7 и фото"),
-        ("Газпромбанк · 40$", "40$", "2–3 ч", "Пришлите номер +7 и фото"),
-        ("ВТБ · 45$", "45$", "2–3 ч", "Пришлите номер +7 и фото"),
+        ("Основное", "Альфа-Банк · 60$", "60$", "3–4 ч", "Пришлите номер +7 и фото"),
+        ("Основное", "Газпромбанк · 40$", "40$", "2–3 ч", "Пришлите номер +7 и фото"),
+        ("Основное", "ВТБ · 45$", "45$", "2–3 ч", "Пришлите номер +7 и фото"),
+        ("Премиум", "Т-Банк · 80$", "80$", "4–5 ч", "Пришлите номер +7 и селфи"),
     ]
     cur.executemany(
-        "INSERT INTO offers (title, price, hold, instruction) VALUES (?,?,?,?)",
+        "INSERT INTO offers (category, title, price, hold, instruction) VALUES (?,?,?,?,?)",
         demo
     )
     conn.commit()
 
 
+# ===== УТИЛИТЫ =====
 def now():
-    return datetime.now().strftime("%d.%m.%Y %H:%M")
+    """Московское время"""
+    return (datetime.utcnow() + timedelta(hours=3)).strftime("%d.%m.%Y %H:%M")
 
 
 def get_user(uid, username="", full_name=""):
@@ -85,6 +98,14 @@ def get_user(uid, username="", full_name=""):
         conn.commit()
 
 
+# ===== КАРТИНКИ (JPEG, Telegram их принимает) =====
+IMG_HOME = "https://picsum.photos/seed/home/800/400"
+IMG_OFFERS = "https://picsum.photos/seed/offers/800/400"
+IMG_APPS = "https://picsum.photos/seed/apps/800/400"
+IMG_PROFILE = "https://picsum.photos/seed/profile/800/400"
+
+
+# ===== КЛАВИАТУРЫ =====
 def main_kb():
     k = types.InlineKeyboardMarkup()
     k.add(
@@ -95,13 +116,26 @@ def main_kb():
     return k
 
 
-def offers_kb():
-    cur.execute("SELECT id, title FROM offers")
+def categories_kb():
+    cur.execute("SELECT DISTINCT category FROM offers")
+    cats = [r[0] for r in cur.fetchall()]
+    k = types.InlineKeyboardMarkup()
+    for cat in cats:
+        k.add(types.InlineKeyboardButton(f"📂 {cat}", callback_data=f"cat:{cat}"))
+    k.add(types.InlineKeyboardButton("🏠 Главная", callback_data="home"))
+    return k
+
+
+def offers_by_cat_kb(cat):
+    cur.execute("SELECT id, title FROM offers WHERE category=?", (cat,))
     rows = cur.fetchall()
     k = types.InlineKeyboardMarkup()
     for oid, title in rows:
         k.add(types.InlineKeyboardButton(title, callback_data=f"offer:{oid}"))
-    k.add(types.InlineKeyboardButton("🏠 Главная", callback_data="home"))
+    k.add(
+        types.InlineKeyboardButton("⬅️ Категории", callback_data="offers"),
+        types.InlineKeyboardButton("🏠 Главная", callback_data="home"),
+    )
     return k
 
 
@@ -136,13 +170,30 @@ def profile_kb(uid):
     return k
 
 
+def admin_app_kb(app_id):
+    k = types.InlineKeyboardMarkup()
+    k.add(
+        types.InlineKeyboardButton("✅ Одобрить", callback_data=f"approve:{app_id}"),
+        types.InlineKeyboardButton("❌ Отклонить", callback_data=f"reject:{app_id}"),
+    )
+    return k
+
+
+# ===== ХЭНДЛЕРЫ =====
 @dp.message_handler(commands=["start"])
 async def start(m: types.Message):
     get_user(m.from_user.id, m.from_user.username or "", m.from_user.full_name)
-    await m.answer(
-        "🏠 <b>Главная</b>\n\nДобро пожаловать! Выберите действие ниже 👇",
-        reply_markup=main_kb()
-    )
+    try:
+        await m.answer_photo(
+            IMG_HOME,
+            caption="🏠 <b>Главная</b>\n\nДобро пожаловать! Выберите действие ниже 👇",
+            reply_markup=main_kb()
+        )
+    except Exception:
+        await m.answer(
+            "🏠 <b>Главная</b>\n\nДобро пожаловать! Выберите действие ниже 👇",
+            reply_markup=main_kb()
+        )
 
 
 @dp.callback_query_handler(lambda c: c.data == "home")
@@ -157,8 +208,18 @@ async def cb_home(cb: types.CallbackQuery):
 @dp.callback_query_handler(lambda c: c.data == "offers")
 async def cb_offers(cb: types.CallbackQuery):
     await cb.message.edit_text(
-        "Zaym\n<b>Предложения</b>\n\nВыберите оффер:",
-        reply_markup=offers_kb()
+        "📂 <b>Категории</b>\n\nВыберите категорию:",
+        reply_markup=categories_kb()
+    )
+    await cb.answer()
+
+
+@dp.callback_query_handler(lambda c: c.data.startswith("cat:"))
+async def cb_cat(cb: types.CallbackQuery):
+    cat = cb.data.split(":", 1)[1]
+    await cb.message.edit_text(
+        f"📂 <b>{cat}</b>\n\nВыберите оффер:",
+        reply_markup=offers_by_cat_kb(cat)
     )
     await cb.answer()
 
@@ -182,7 +243,9 @@ async def cb_offer(cb: types.CallbackQuery):
 @dp.callback_query_handler(lambda c: c.data.startswith("connect:"))
 async def cb_connect(cb: types.CallbackQuery):
     oid = int(cb.data.split(":")[1])
-    dp.pending = {cb.from_user.id: oid}
+    if not hasattr(dp, "pending"):
+        dp.pending = {}
+    dp.pending[cb.from_user.id] = oid
     await cb.message.answer("📝 Отправьте данные заявки одним сообщением.")
     await cb.answer()
 
@@ -200,7 +263,8 @@ async def cb_apps(cb: types.CallbackQuery):
     else:
         text = "📋 <b>Мои заявки</b>\n\n"
         for aid, status, data in rows[:10]:
-            text += f"#{aid} — <i>{status}</i>\n{data[:40]}\n\n"
+            emoji = {"new": "🕓", "approved": "✅", "rejected": "❌"}.get(status, "🕓")
+            text += f"#{aid} {emoji} <i>{status}</i>\n{data[:40]}\n\n"
     k = types.InlineKeyboardMarkup()
     k.add(types.InlineKeyboardButton("📲 Новая заявка", callback_data="offers"))
     k.add(types.InlineKeyboardButton("🏠 Главная", callback_data="home"))
@@ -266,19 +330,59 @@ async def cb_notify(cb: types.CallbackQuery):
 @dp.callback_query_handler(lambda c: c.data == "faq")
 async def cb_faq(cb: types.CallbackQuery):
     await cb.message.answer(
-        "❓ <b>Частые вопросы</b>\n\nЭто демо-сервис заявок."
+        "❓ <b>Частые вопросы</b>\n\nЭто демо-сервис заявок.\n"
+        "Все операции должны соответствовать законодательству."
     )
     await cb.answer()
 
 
-# ===== АДМИН-КОМАНДЫ (ВЫШЕ ОБЩЕГО ХЭНДЛЕРА) =====
+# ===== ОДОБРЕНИЕ / ОТКЛОНЕНИЕ ЗАЯВОК (АДМИН) =====
+@dp.callback_query_handler(lambda c: c.data.startswith("approve:"))
+async def cb_approve(cb: types.CallbackQuery):
+    if cb.from_user.id != ADMIN_ID:
+        await cb.answer("Нет доступа", show_alert=True)
+        return
+    app_id = int(cb.data.split(":")[1])
+    cur.execute("UPDATE applications SET status='approved' WHERE id=?", (app_id,))
+    cur.execute("SELECT user_id FROM applications WHERE id=?", (app_id,))
+    row = cur.fetchone()
+    conn.commit()
+    if row:
+        try:
+            await bot.send_message(row[0], f"✅ Ваша заявка #{app_id} одобрена!")
+        except Exception:
+            pass
+    await cb.message.edit_reply_markup(reply_markup=None)
+    await cb.answer("Одобрено ✅")
+
+
+@dp.callback_query_handler(lambda c: c.data.startswith("reject:"))
+async def cb_reject(cb: types.CallbackQuery):
+    if cb.from_user.id != ADMIN_ID:
+        await cb.answer("Нет доступа", show_alert=True)
+        return
+    app_id = int(cb.data.split(":")[1])
+    cur.execute("UPDATE applications SET status='rejected' WHERE id=?", (app_id,))
+    cur.execute("SELECT user_id FROM applications WHERE id=?", (app_id,))
+    row = cur.fetchone()
+    conn.commit()
+    if row:
+        try:
+            await bot.send_message(row[0], f"❌ Ваша заявка #{app_id} отклонена.")
+        except Exception:
+            pass
+    await cb.message.edit_reply_markup(reply_markup=None)
+    await cb.answer("Отклонено ❌")
+
+
+# ===== АДМИН-КОМАНДЫ =====
 @dp.message_handler(commands=["orders"])
 async def cmd_orders(m: types.Message):
     if m.from_user.id != ADMIN_ID:
         return
     cur.execute("""
         SELECT a.id, u.full_name, a.status, a.data, a.created
-        FROM applications a JOIN users u ON u.user_id = a.user_id
+        FROM applications a LEFT JOIN users u ON u.user_id = a.user_id
         ORDER BY a.id DESC LIMIT 15
     """)
     rows = cur.fetchall()
@@ -287,7 +391,7 @@ async def cmd_orders(m: types.Message):
         return
     text = "📦 <b>Последние заявки</b>\n\n"
     for aid, name, status, data, created in rows:
-        text += f"#{aid} — {name} — <i>{status}</i>\n{created}\n{data[:50]}\n\n"
+        text += f"#{aid} — {name or '—'} — <i>{status}</i>\n{created}\n{data[:50]}\n\n"
     await m.answer(text)
 
 
@@ -297,19 +401,25 @@ async def cmd_add_offer(m: types.Message):
         return
     parts = m.text.split(maxsplit=1)
     if len(parts) < 2 or "|" not in parts[1]:
-        await m.answer("Формат: <code>/add_offer Название | Цена | Холд | Инструкция</code>")
+        await m.answer(
+            "Формат: <code>/add_offer Категория | Название | Цена | Холд | Инструкция</code>"
+        )
         return
     f = [x.strip() for x in parts[1].split("|")]
-    title = f[0]
-    price = f[1] if len(f) > 1 else "0$"
-    hold = f[2] if len(f) > 2 else "—"
-    instr = f[3] if len(f) > 3 else ""
+    if len(f) < 2:
+        await m.answer("Мало аргументов.")
+        return
+    category = f[0]
+    title = f[1]
+    price = f[2] if len(f) > 2 else "0$"
+    hold = f[3] if len(f) > 3 else "—"
+    instr = f[4] if len(f) > 4 else ""
     cur.execute(
-        "INSERT INTO offers (title, price, hold, instruction) VALUES (?,?,?,?)",
-        (title, price, hold, instr)
+        "INSERT INTO offers (category, title, price, hold, instruction) VALUES (?,?,?,?,?)",
+        (category, title, price, hold, instr)
     )
     conn.commit()
-    await m.answer(f"✅ Оффер «{title}» добавлен.")
+    await m.answer(f"✅ Оффер «{title}» добавлен в категорию «{category}».")
 
 
 @dp.message_handler(commands=["add_balance"])
@@ -327,6 +437,8 @@ async def cmd_add_balance(m: types.Message):
         await m.answer("user_id и сумма должны быть числами.")
         return
     comment = parts[3] if len(parts) > 3 else "Начисление"
+    # чтобы работало даже если пользователь не делал /start
+    cur.execute("INSERT OR IGNORE INTO users (user_id) VALUES (?)", (uid,))
     cur.execute("UPDATE users SET balance = balance + ? WHERE user_id=?", (amount, uid))
     cur.execute(
         "INSERT INTO history (user_id, amount, comment, created) VALUES (?,?,?,?)",
@@ -340,11 +452,19 @@ async def cmd_add_balance(m: types.Message):
         pass
 
 
-# ===== ОБЩИЙ ХЭНДЛЕР (ПОСЛЕДНИМ, И ТОЛЬКО НЕ КОМАНДЫ) =====
+@dp.message_handler(commands=["ping"])
+async def cmd_ping(m: types.Message):
+    if m.from_user.id != ADMIN_ID:
+        return
+    await m.answer("🏓 Понг! Бот работает.")
+
+
+# ===== ОБЩИЙ ХЭНДЛЕР (НЕ КОМАНДЫ) =====
 @dp.message_handler(lambda m: not m.text.startswith("/"))
 async def save_app(m: types.Message):
     uid = m.from_user.id
-    oid = getattr(dp, "pending", {}).get(uid)
+    pending = getattr(dp, "pending", {})
+    oid = pending.get(uid)
     cur.execute(
         "INSERT INTO applications (user_id, offer_id, data, created) VALUES (?,?,?,?)",
         (uid, oid, m.text, now())
@@ -357,19 +477,32 @@ async def save_app(m: types.Message):
             ADMIN_ID,
             f"🔔 Новая заявка #{app_id}\n"
             f"👤 {m.from_user.full_name} (ID: {uid})\n"
-            f"📝 {m.text}"
+            f"📝 {m.text}",
+            reply_markup=admin_app_kb(app_id)
         )
     except Exception as e:
         print("Админ не уведомлён:", e)
 
 
-# ===== ВЕБ-ЗАГЛУШКА ДЛЯ RENDER =====
+# ===== ВЕБ-ЗАГЛУШКА + АВТОПИНГ =====
 app = Flask(__name__)
 
 
 @app.route("/")
 def health():
     return "Bot is running"
+
+
+def self_ping():
+    """Пингуем свой URL, чтобы Render не засыпал."""
+    url = os.environ.get("SELF_URL", "https://tg-bot-govu.onrender.com")
+    while True:
+        try:
+            requests.get(url, timeout=10)
+            print("Ping ok")
+        except Exception as e:
+            print("Ping error:", e)
+        time.sleep(300)  # каждые 5 минут
 
 
 def run_bot():
@@ -381,5 +514,6 @@ def run_bot():
 
 if __name__ == "__main__":
     threading.Thread(target=run_bot, daemon=True).start()
+    threading.Thread(target=self_ping, daemon=True).start()
     port = int(os.environ.get("PORT", 10000))
     app.run(host="0.0.0.0", port=port)
