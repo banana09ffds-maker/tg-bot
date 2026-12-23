@@ -411,9 +411,13 @@ def health():
     return "Bot is running"
 
 
+import asyncio
+
 def run_bot():
     print("Бот запущен...")
-    executor.start_polling(dp, skip_updates=True)
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    executor.start_polling(dp, skip_updates=True, loop=loop)
 
 
 if __name__ == "__main__":
