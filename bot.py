@@ -1,24 +1,18 @@
 import os
 import sqlite3
 import threading
+import asyncio
 from datetime import datetime
 from flask import Flask
 from aiogram import Bot, Dispatcher, executor, types
 
-# ===== ЗАМЕНИ =====
-BOT_TOKEN = "9297937976:AAHijJrbnwZunHLFNH4IB8kNpk3sst9Xkj4"
-ADMIN_ID = 1103932791
-# =================
+# ===== ЗАМЕНИ ЭТИ ДВЕ СТРОКИ =====
+BOT_TOKEN = "ВСТАВЬ_ТОКЕН"
+ADMIN_ID = 123456789
+# =================================
 
 bot = Bot(token=BOT_TOKEN, parse_mode=types.ParseMode.HTML)
 dp = Dispatcher(bot)
-
-# ===== КАРТИНКИ (замени на свои URL) =====
-IMG_HOME = "https://placehold.co/800x400/1a1a1a/ff8c00?text=Zaym+Esim"
-IMG_OFFERS = "https://placehold.co/800x400/1a1a1a/ff8c00?text=Offers"
-IMG_APPS = "https://placehold.co/800x400/1a1a1a/ff8c00?text=Apps"
-IMG_PROFILE = "https://placehold.co/800x400/1a1a1a/ff8c00?text=Profile"
-IMG_FAQ = "https://placehold.co/800x400/1a1a1a/ff8c00?text=FAQ"
 
 # ===== БАЗА =====
 conn = sqlite3.connect("bot.db", check_same_thread=False)
@@ -63,7 +57,6 @@ CREATE TABLE IF NOT EXISTS history (
 """)
 conn.commit()
 
-# демо-офферы
 cur.execute("SELECT COUNT(*) FROM offers")
 if cur.fetchone()[0] == 0:
     demo = [
@@ -78,15 +71,13 @@ if cur.fetchone()[0] == 0:
     conn.commit()
 
 
-# ===== УТИЛИТЫ =====
 def now():
     return datetime.now().strftime("%d.%m.%Y %H:%M")
 
 
 def get_user(uid, username="", full_name=""):
     cur.execute("SELECT user_id FROM users WHERE user_id=?", (uid,))
-    row = cur.fetchone()
-    if not row:
+    if not cur.fetchone():
         cur.execute(
             "INSERT INTO users (user_id, username, full_name) VALUES (?,?,?)",
             (uid, username, full_name)
@@ -94,7 +85,6 @@ def get_user(uid, username="", full_name=""):
         conn.commit()
 
 
-# ===== КЛАВИАТУРЫ =====
 def main_kb():
     k = types.InlineKeyboardMarkup()
     k.add(
@@ -127,7 +117,8 @@ def offer_kb(oid):
 
 def profile_kb(uid):
     cur.execute("SELECT hidden FROM users WHERE user_id=?", (uid,))
-    hidden = cur.fetchone()[0] if cur.fetchone else 0
+    row = cur.fetchone()
+    hidden = row[0] if row else 0
     k = types.InlineKeyboardMarkup()
     k.add(types.InlineKeyboardButton("↗️ Вывести · TRC20", callback_data="withdraw"))
     k.add(
@@ -145,38 +136,28 @@ def profile_kb(uid):
     return k
 
 
-# ===== ХЭНДЛЕРЫ =====
 @dp.message_handler(commands=["start"])
 async def start(m: types.Message):
     get_user(m.from_user.id, m.from_user.username or "", m.from_user.full_name)
-    await m.answer_photo(
-        IMG_HOME,
-        caption="🏠 <b>Главная</b>\n\nДобро пожаловать! Выберите действие ниже 👇",
+    await m.answer(
+        "🏠 <b>Главная</b>\n\nДобро пожаловать! Выберите действие ниже 👇",
         reply_markup=main_kb()
     )
 
 
 @dp.callback_query_handler(lambda c: c.data == "home")
 async def cb_home(cb: types.CallbackQuery):
-    try:
-        await cb.message.edit_caption(
-            caption="🏠 <b>Главная</b>\n\nВыберите действие ниже 👇",
-            reply_markup=main_kb()
-        )
-    except Exception:
-        await cb.message.answer_photo(
-            IMG_HOME,
-            caption="🏠 <b>Главная</b>\n\nВыберите действие ниже 👇",
-            reply_markup=main_kb()
-        )
+    await cb.message.edit_text(
+        "🏠 <b>Главная</b>\n\nВыберите действие ниже 👇",
+        reply_markup=main_kb()
+    )
     await cb.answer()
 
 
 @dp.callback_query_handler(lambda c: c.data == "offers")
 async def cb_offers(cb: types.CallbackQuery):
-    await cb.message.answer_photo(
-        IMG_OFFERS,
-        caption="Zaym\n<b>Предложения</b>\n\nВыберите оффер:",
+    await cb.message.edit_text(
+        "Zaym\n<b>Предложения</b>\n\nВыберите оффер:",
         reply_markup=offers_kb()
     )
     await cb.answer()
@@ -191,14 +172,8 @@ async def cb_offer(cb: types.CallbackQuery):
         await cb.answer("Оффер не найден", show_alert=True)
         return
     title, price, hold, instr = row
-    await cb.message.answer_photo(
-        IMG_OFFERS,
-        caption=(
-            f"<b>{title}</b>\n"
-            f"💰 {price}\n"
-            f"⏱ Холд · {hold}\n"
-            f"{instr}"
-        ),
+    await cb.message.edit_text(
+        f"<b>{title}</b>\n💰 {price}\n⏱ Холд · {hold}\n{instr}",
         reply_markup=offer_kb(oid)
     )
     await cb.answer()
@@ -207,9 +182,9 @@ async def cb_offer(cb: types.CallbackQuery):
 @dp.callback_query_handler(lambda c: c.data.startswith("connect:"))
 async def cb_connect(cb: types.CallbackQuery):
     oid = int(cb.data.split(":")[1])
-    await cb.message.answer("📝 Отправьте данные заявки одним сообщением (например, номер +7 и фото).")
+    dp.pending = {cb.from_user.id: oid}
+    await cb.message.answer("📝 Отправьте данные заявки одним сообщением.")
     await cb.answer()
-    dp.data = {"offer_id": oid}  # простая передача через атрибут
 
 
 @dp.message_handler()
@@ -217,16 +192,14 @@ async def save_app(m: types.Message):
     if m.text.startswith("/"):
         return
     uid = m.from_user.id
-    oid = getattr(dp, "data", {}).get("offer_id", None)
+    oid = getattr(dp, "pending", {}).get(uid)
     cur.execute(
         "INSERT INTO applications (user_id, offer_id, data, created) VALUES (?,?,?,?)",
         (uid, oid, m.text, now())
     )
     app_id = cur.lastrowid
     conn.commit()
-    await m.answer(
-        f"✅ <b>Заявка #{app_id} принята!</b>\nОжидайте ответа администратора."
-    )
+    await m.answer(f"✅ <b>Заявка #{app_id} принята!</b>\nОжидайте ответа администратора.")
     try:
         await bot.send_message(
             ADMIN_ID,
@@ -255,7 +228,7 @@ async def cb_apps(cb: types.CallbackQuery):
     k = types.InlineKeyboardMarkup()
     k.add(types.InlineKeyboardButton("📲 Новая заявка", callback_data="offers"))
     k.add(types.InlineKeyboardButton("🏠 Главная", callback_data="home"))
-    await cb.message.answer_photo(IMG_APPS, caption=text, reply_markup=k)
+    await cb.message.answer(text, reply_markup=k)
     await cb.answer()
 
 
@@ -267,13 +240,8 @@ async def cb_profile(cb: types.CallbackQuery):
     bal = row[0] if row else 0
     hidden = row[1] if row else 0
     shown = "***" if hidden else f"{bal}$"
-    await cb.message.answer_photo(
-        IMG_PROFILE,
-        caption=(
-            "👤 <b>Профиль</b>\n\n"
-            f"Доступно <b>{shown}</b>\n"
-            "Здесь появятся начисления"
-        ),
+    await cb.message.answer(
+        f"👤 <b>Профиль</b>\n\nДоступно <b>{shown}</b>\nЗдесь появятся начисления",
         reply_markup=profile_kb(uid)
     )
     await cb.answer()
@@ -321,18 +289,12 @@ async def cb_notify(cb: types.CallbackQuery):
 
 @dp.callback_query_handler(lambda c: c.data == "faq")
 async def cb_faq(cb: types.CallbackQuery):
-    await cb.message.answer_photo(
-        IMG_FAQ,
-        caption=(
-            "❓ <b>Частые вопросы</b>\n\n"
-            "Это демо-сервис заявок.\n"
-            "Все операции должны соответствовать законодательству."
-        )
+    await cb.message.answer(
+        "❓ <b>Частые вопросы</b>\n\nЭто демо-сервис заявок."
     )
     await cb.answer()
 
 
-# ===== АДМИН =====
 @dp.message_handler(commands=["orders"])
 async def cmd_orders(m: types.Message):
     if m.from_user.id != ADMIN_ID:
@@ -377,7 +339,6 @@ async def cmd_add_offer(m: types.Message):
 async def cmd_add_balance(m: types.Message):
     if m.from_user.id != ADMIN_ID:
         return
-    # /add_balance user_id сумма комментарий
     parts = m.text.split(maxsplit=3)
     if len(parts) < 3:
         await m.answer("Формат: <code>/add_balance user_id сумма комментарий</code>")
@@ -410,8 +371,6 @@ app = Flask(__name__)
 def health():
     return "Bot is running"
 
-
-import asyncio
 
 def run_bot():
     print("Бот запущен...")
