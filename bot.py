@@ -6,10 +6,10 @@ from datetime import datetime
 from flask import Flask
 from aiogram import Bot, Dispatcher, executor, types
 
-# ===== ЗАМЕНИ ЭТИ ДВЕ СТРОКИ =====
+# ===== ЗАМЕНИ ТОЛЬКО ЭТУ СТРОКУ =====
 BOT_TOKEN = "9297937976:AAHijJrbnwZunHLFNH4IB8kNpk3sst9Xkj4"
 ADMIN_ID = 1103932791
-# =================================
+# =====================================
 
 bot = Bot(token=BOT_TOKEN, parse_mode=types.ParseMode.HTML)
 dp = Dispatcher(bot)
@@ -187,30 +187,6 @@ async def cb_connect(cb: types.CallbackQuery):
     await cb.answer()
 
 
-@dp.message_handler()
-async def save_app(m: types.Message):
-    if m.text.startswith("/"):
-        return
-    uid = m.from_user.id
-    oid = getattr(dp, "pending", {}).get(uid)
-    cur.execute(
-        "INSERT INTO applications (user_id, offer_id, data, created) VALUES (?,?,?,?)",
-        (uid, oid, m.text, now())
-    )
-    app_id = cur.lastrowid
-    conn.commit()
-    await m.answer(f"✅ <b>Заявка #{app_id} принята!</b>\nОжидайте ответа администратора.")
-    try:
-        await bot.send_message(
-            ADMIN_ID,
-            f"🔔 Новая заявка #{app_id}\n"
-            f"👤 {m.from_user.full_name} (ID: {uid})\n"
-            f"📝 {m.text}"
-        )
-    except Exception as e:
-        print("Админ не уведомлён:", e)
-
-
 @dp.callback_query_handler(lambda c: c.data == "apps")
 async def cb_apps(cb: types.CallbackQuery):
     uid = cb.from_user.id
@@ -295,6 +271,7 @@ async def cb_faq(cb: types.CallbackQuery):
     await cb.answer()
 
 
+# ===== АДМИН-КОМАНДЫ (ВЫШЕ ОБЩЕГО ХЭНДЛЕРА) =====
 @dp.message_handler(commands=["orders"])
 async def cmd_orders(m: types.Message):
     if m.from_user.id != ADMIN_ID:
@@ -361,6 +338,29 @@ async def cmd_add_balance(m: types.Message):
         await bot.send_message(uid, f"💰 Вам начислено {amount}$\n{comment}")
     except Exception:
         pass
+
+
+# ===== ОБЩИЙ ХЭНДЛЕР (ПОСЛЕДНИМ, И ТОЛЬКО НЕ КОМАНДЫ) =====
+@dp.message_handler(lambda m: not m.text.startswith("/"))
+async def save_app(m: types.Message):
+    uid = m.from_user.id
+    oid = getattr(dp, "pending", {}).get(uid)
+    cur.execute(
+        "INSERT INTO applications (user_id, offer_id, data, created) VALUES (?,?,?,?)",
+        (uid, oid, m.text, now())
+    )
+    app_id = cur.lastrowid
+    conn.commit()
+    await m.answer(f"✅ <b>Заявка #{app_id} принята!</b>\nОжидайте ответа администратора.")
+    try:
+        await bot.send_message(
+            ADMIN_ID,
+            f"🔔 Новая заявка #{app_id}\n"
+            f"👤 {m.from_user.full_name} (ID: {uid})\n"
+            f"📝 {m.text}"
+        )
+    except Exception as e:
+        print("Админ не уведомлён:", e)
 
 
 # ===== ВЕБ-ЗАГЛУШКА ДЛЯ RENDER =====
