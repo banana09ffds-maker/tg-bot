@@ -45,7 +45,8 @@ CREATE TABLE IF NOT EXISTS applications (
     offer_id INTEGER,
     data TEXT,
     status TEXT DEFAULT 'new',
-    created TEXT
+    created TEXT,
+    photo_id TEXT DEFAULT ''
 )
 """)
 cur.execute("""
@@ -62,6 +63,7 @@ conn.commit()
 for alter in [
     "ALTER TABLE offers ADD COLUMN image_url TEXT DEFAULT ''",
     "ALTER TABLE offers ADD COLUMN category TEXT DEFAULT 'Основное'",
+    "ALTER TABLE applications ADD COLUMN photo_id TEXT DEFAULT ''",
 ]:
     try:
         cur.execute(alter)
@@ -84,6 +86,7 @@ IMG = {
     "profile": "https://picsum.photos/seed/zaym_profile/800/400",
     "history": "https://picsum.photos/seed/zaym_history/800/400",
     "faq":     "https://picsum.photos/seed/zaym_faq/800/400",
+    "support": "https://picsum.photos/seed/zaym_support/800/400",
 }
 
 cur.execute("SELECT COUNT(*) FROM offers")
@@ -138,6 +141,10 @@ def bottom_menu():
         types.KeyboardButton("📋 Заявки"),
         types.KeyboardButton("👤 Профиль"),
     )
+    kb.row(
+        types.KeyboardButton("💬 Поддержка"),
+        types.KeyboardButton("🏠 Главная"),
+    )
     return kb
 
 
@@ -149,6 +156,7 @@ def main_kb():
         types.InlineKeyboardButton("📋 Заявки", callback_data="apps"),
     )
     k.add(types.InlineKeyboardButton("👤 Профиль", callback_data="profile"))
+    k.add(types.InlineKeyboardButton("💬 Поддержка", callback_data="support"))
     return k
 
 
@@ -215,6 +223,12 @@ def admin_app_kb(app_id):
     return k
 
 
+def admin_support_kb(user_id):
+    k = types.InlineKeyboardMarkup()
+    k.add(types.InlineKeyboardButton("↩️ Ответить", callback_data=f"reply:{user_id}"))
+    return k
+
+
 # ===== /start =====
 @dp.message_handler(commands=["start"])
 async def start(m: types.Message):
@@ -231,6 +245,14 @@ async def start(m: types.Message):
 
 
 # ===== НИЖНИЕ КНОПКИ =====
+@dp.message_handler(lambda m: m.text == "🏠 Главная")
+async def btn_home(m: types.Message):
+    await m.answer(
+        "🏠 <b>Главная</b>\n\nВыберите действие ниже 👇",
+        reply_markup=main_kb()
+    )
+
+
 @dp.message_handler(lambda m: m.text == "📲 Подключить")
 async def btn_offers(m: types.Message):
     await send_photo_safe(
@@ -272,6 +294,17 @@ async def btn_profile(m: types.Message):
         m, IMG["profile"],
         f"👤 <b>Профиль</b>\n\nДоступно <b>{shown}</b>\nЗдесь появятся начисления",
         profile_kb(uid)
+    )
+
+
+@dp.message_handler(lambda m: m.text == "💬 Поддержка")
+async def btn_support(m: types.Message):
+    if not hasattr(dp, "support_mode"):
+        dp.support_mode = {}
+    dp.support_mode[m.from_user.id] = True
+    await send_photo_safe(
+        m, IMG["support"],
+        "💬 <b>Поддержка</b>\n\nНапишите ваш вопрос одним сообщением — админ ответит."
     )
 
 
@@ -330,7 +363,9 @@ async def cb_connect(cb: types.CallbackQuery):
     if not hasattr(dp, "pending"):
         dp.pending = {}
     dp.pending[cb.from_user.id] = oid
-    await cb.message.answer("📝 Отправьте данные заявки одним сообщением.")
+    await cb.message.answer(
+        "📝 Отправьте данные заявки одним сообщением (текст или фото с подписью)."
+    )
     await cb.answer()
 
 
@@ -418,6 +453,32 @@ async def cb_faq(cb: types.CallbackQuery):
         "❓ <b>Частые вопросы</b>\n\nЭто демо-сервис заявок.\n"
         "Все операции должны соответствовать законодательству."
     )
+    await cb.answer()
+
+
+@dp.callback_query_handler(lambda c: c.data == "support")
+async def cb_support(cb: types.CallbackQuery):
+    if not hasattr(dp, "support_mode"):
+        dp.support_mode = {}
+    dp.support_mode[cb.from_user.id] = True
+    await send_photo_safe(
+        cb.message, IMG["support"],
+        "💬 <b>Поддержка</b>\n\nНапишите ваш вопрос одним сообщением — админ ответит."
+    )
+    await cb.answer()
+
+
+# ===== ОТВЕТ АДМИНА НА ПОДДЕРЖКУ =====
+@dp.callback_query_handler(lambda c: c.data.startswith("reply:"))
+async def cb_reply(cb: types.CallbackQuery):
+    if cb.from_user.id != ADMIN_ID:
+        await cb.answer("Нет доступа", show_alert=True)
+        return
+    user_id = int(cb.data.split(":")[1])
+    if not hasattr(dp, "admin_reply_to"):
+        dp.admin_reply_to = {}
+    dp.admin_reply_to[ADMIN_ID] = user_id
+    await cb.message.answer(f"✏️ Напишите ответ для пользователя {user_id}:")
     await cb.answer()
 
 
@@ -546,28 +607,80 @@ async def cmd_ping(m: types.Message):
 
 # ===== ОБЩИЙ ХЭНДЛЕР (ПОСЛЕДНИМ) =====
 @dp.message_handler(
-    lambda m: not m.text.startswith("/")
-    and m.text not in ["📲 Подключить", "📋 Заявки", "👤 Профиль"]
+    lambda m: not (m.text or "").startswith("/")
+    and (m.text or "") not in [
+        "📲 Подключить", "📋 Заявки", "👤 Профиль",
+        "💬 Поддержка", "🏠 Главная"
+    ]
 )
 async def save_app(m: types.Message):
     uid = m.from_user.id
+    text = m.text or m.caption or ""
+
+    # Если админ отвечает на поддержку
+    admin_reply_to = getattr(dp, "admin_reply_to", {})
+    if uid == ADMIN_ID and uid in admin_reply_to:
+        target = admin_reply_to.pop(uid)
+        try:
+            await bot.send_message(target, f"💬 <b>Ответ поддержки:</b>\n{text}")
+            await m.answer("✅ Ответ отправлен.")
+        except Exception as e:
+            await m.answer(f"❌ Не удалось отправить: {e}")
+        return
+
+    # Если пользователь в режиме поддержки
+    support_mode = getattr(dp, "support_mode", {})
+    if uid not in (ADMIN_ID,) and support_mode.get(uid):
+        support_mode.pop(uid, None)
+        await m.answer("✅ Сообщение отправлено в поддержку.")
+        try:
+            await bot.send_message(
+                ADMIN_ID,
+                f"💬 <b>Поддержка</b>\n"
+                f"👤 {m.from_user.full_name} (ID: {uid})\n"
+                f"📝 {text}",
+                reply_markup=admin_support_kb(uid)
+            )
+        except Exception as e:
+            print("support send error:", e)
+        return
+
+    # Обычная заявка
     pending = getattr(dp, "pending", {})
     oid = pending.get(uid)
+    photo_id = ""
+    if m.photo:
+        photo_id = m.photo[-1].file_id
+
     cur.execute(
-        "INSERT INTO applications (user_id, offer_id, data, created) VALUES (?,?,?,?)",
-        (uid, oid, m.text, now())
+        "INSERT INTO applications (user_id, offer_id, data, created, photo_id) VALUES (?,?,?,?,?)",
+        (uid, oid, text, now(), photo_id)
     )
     app_id = cur.lastrowid
     conn.commit()
+
     await m.answer(f"✅ <b>Заявка #{app_id} принята!</b>\nОжидайте ответа администратора.")
+
     try:
-        await bot.send_message(
-            ADMIN_ID,
-            f"🔔 Новая заявка #{app_id}\n"
-            f"👤 {m.from_user.full_name} (ID: {uid})\n"
-            f"📝 {m.text}",
-            reply_markup=admin_app_kb(app_id)
-        )
+        if photo_id:
+            await bot.send_photo(
+                ADMIN_ID,
+                photo_id,
+                caption=(
+                    f"🔔 Новая заявка #{app_id}\n"
+                    f"👤 {m.from_user.full_name} (ID: {uid})\n"
+                    f"📝 {text}"
+                ),
+                reply_markup=admin_app_kb(app_id)
+            )
+        else:
+            await bot.send_message(
+                ADMIN_ID,
+                f"🔔 Новая заявка #{app_id}\n"
+                f"👤 {m.from_user.full_name} (ID: {uid})\n"
+                f"📝 {text}",
+                reply_markup=admin_app_kb(app_id)
+            )
     except Exception as e:
         print("Админ не уведомлён:", e)
 
