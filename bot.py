@@ -3,6 +3,8 @@ import sqlite3
 import threading
 import asyncio
 import time
+import csv
+import io
 import requests
 from datetime import datetime, timedelta
 from flask import Flask
@@ -12,6 +14,7 @@ from aiogram.types import (
     Message, CallbackQuery,
     InlineKeyboardMarkup, InlineKeyboardButton,
     ReplyKeyboardMarkup, KeyboardButton,
+    BufferedInputFile,
 )
 
 BOT_TOKEN = "9297937976:AAHijJrbnwZunHLFNH4IB8kNpk3sst9Xkj4"
@@ -159,11 +162,11 @@ def get_wallet(uid):
 async def send_photo_safe(message: Message, url: str, caption: str, reply_markup=None):
     if url:
         try:
-            await message.answer_photo(url, caption=caption, reply_markup=reply_markup)
+            await message.answer_photo(url, caption=caption, reply_markup=reply_markup, parse_mode="HTML")
             return
         except Exception as e:
             print("photo error:", e)
-    await message.answer(caption, reply_markup=reply_markup)
+    await message.answer(caption, reply_markup=reply_markup, parse_mode="HTML")
 
 
 # ===== НИЖНЕЕ МЕНЮ =====
@@ -177,7 +180,7 @@ def bottom_menu():
     )
 
 
-# ===== INLINE-КЛАВИАТУРЫ =====
+# ===== INLINE =====
 def main_kb():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="📲 Подключить", callback_data="offers"),
@@ -255,22 +258,18 @@ def admin_withdraw_kb(wid):
 @dp.message(CommandStart())
 async def start(m: Message):
     get_user(m.from_user.id, m.from_user.username or "", m.from_user.full_name)
-    await m.answer(
-        "🏠 <b>Главная</b>\n\nДобро пожаловать! Меню снизу 👇",
-        reply_markup=bottom_menu(),
-        parse_mode="HTML"
-    )
     await send_photo_safe(
         m, IMG["home"],
-        "Выберите действие ниже 👇",
-        main_kb()
+        "🏠 <b>Главная</b>\n\nДобро пожаловать! Меню снизу 👇",
+        bottom_menu()
     )
+    await m.answer("Выберите действие 👇", reply_markup=main_kb())
 
 
 # ===== НИЖНИЕ КНОПКИ =====
 @dp.message(F.text == "🏠 Главная")
 async def btn_home(m: Message):
-    await m.answer("🏠 <b>Главная</b>\n\nВыберите действие ниже 👇", reply_markup=main_kb(), parse_mode="HTML")
+    await send_photo_safe(m, IMG["home"], "🏠 <b>Главная</b>\n\nВыберите действие ниже 👇", main_kb())
 
 
 @dp.message(F.text == "📲 Подключить")
@@ -325,7 +324,7 @@ async def btn_support(m: Message):
 # ===== INLINE =====
 @dp.callback_query(F.data == "home")
 async def cb_home(cb: CallbackQuery):
-    await cb.message.answer("🏠 <b>Главная</b>\n\nВыберите действие ниже 👇", reply_markup=main_kb(), parse_mode="HTML")
+    await send_photo_safe(cb.message, IMG["home"], "🏠 <b>Главная</b>\n\nВыберите действие ниже 👇", main_kb())
     await cb.answer()
 
 
@@ -691,59 +690,55 @@ async def cmd_ping(m: Message):
     await m.answer("🏓 Понг! Бот работает.")
 
 
-# ===== ОБЩИЙ ХЭНДЛЕР =====
-@dp.message(F.text)
-async def save_app(m: Message):
-    uid = m.from_user.id
-    text = (m.text or m.caption or "")
-
-    if text.startswith("/"):
+@dp.message(Command("stats"))
+async def cmd_stats(m: Message):
+    if m.from_user.id != ADMIN_ID:
         return
+    cur.execute("SELECT COUNT(*) FROM users")
+    total_users = cur.fetchone()[0]
+    cur.execute("SELECT COUNT(*) FROM applications")
+    total_apps = cur.fetchone()[0]
+    cur.execute("SELECT COUNT(*) FROM applications WHERE status='new'")
+    new_apps = cur.fetchone()[0]
+    cur.execute("SELECT COUNT(*) FROM applications WHERE status='approved'")
+    appr_apps = cur.fetchone()[0]
+    cur.execute("SELECT COUNT(*) FROM withdrawals")
+    total_w = cur.fetchone()[0]
+    cur.execute("SELECT COUNT(*) FROM withdrawals WHERE status='new'")
+    new_w = cur.fetchone()[0]
+    cur.execute("SELECT COUNT(*) FROM withdrawals WHERE status='paid'")
+    paid_w = cur.fetchone()[0]
+    cur.execute("SELECT COALESCE(SUM(balance), 0) FROM users")
+    total_balance = cur.fetchone()[0]
+    cur.execute("SELECT COUNT(*) FROM wallets")
+    wallets = cur.fetchone()[0]
+    text = (
+        "📊 <b>Статистика бота</b>\n\n"
+        f"👥 Пользователей: <b>{total_users}</b>\n"
+        f"💳 Привязано кошельков: <b>{wallets}</b>\n\n"
+        f"📋 Заявок всего: <b>{total_apps}</b>\n"
+        f"  • новых: {new_apps}\n"
+        f"  • одобрено: {appr_apps}\n\n"
+        f"💸 Выводов всего: <b>{total_w}</b>\n"
+        f"  • новых: {new_w}\n"
+        f"  • выплачено: {paid_w}\n\n"
+        f"💰 Общий баланс пользователей: <b>{total_balance}$</b>"
+    )
+    await m.answer(text, parse_mode="HTML")
 
-    # режим привязки кошелька
-    wallet_mode = getattr(dp, "wallet_mode", {})
-    if wallet_mode.get(uid):
-        wallet_mode.pop(uid, None)
-        if len(text) == 34 and text.startswith("T"):
-            cur.execute("INSERT OR REPLACE INTO wallets (user_id, address) VALUES (?,?)", (uid, text))
-            conn.commit()
-            await send_photo_safe(
-                m, IMG["wallet"],
-                f"✅ <b>Кошелёк привязан!</b>\n\n<code>{text}</code>"
-            )
-        else:
-            await m.answer("❌ Неверный адрес. TRC20 должен начинаться с T и быть 34 символа.")
+
+@dp.message(Command("users"))
+async def cmd_users(m: Message):
+    if m.from_user.id != ADMIN_ID:
         return
-
-    # режим вывода
-    withdraw_mode = getattr(dp, "withdraw_mode", {})
-    if withdraw_mode.get(uid):
-        withdraw_mode.pop(uid, None)
-        try:
-            amount = int(text)
-        except ValueError:
-            await m.answer("❌ Введите число.")
-            return
-        wallet = get_wallet(uid)
-        cur.execute("SELECT balance FROM users WHERE user_id=?", (uid,))
-        row = cur.fetchone()
-        bal = row[0] if row else 0
-        if amount <= 0 or amount > bal:
-            await m.answer(f"❌ Недостаточно средств. Доступно: {bal}$")
-            return
-        cur.execute(
-            "INSERT INTO withdrawals (user_id, amount, address, created) VALUES (?,?,?,?)",
-            (uid, amount, wallet, now())
-        )
-        wid = cur.lastrowid
-        conn.commit()
-        await m.answer(f"✅ <b>Заявка на вывод #{wid} создана!</b>\nОжидайте подтверждения.", parse_mode="HTML")
-        try:
-            await bot.send_message(
-                ADMIN_ID,
-                f"💸 <b>Заявка на вывод #{wid}</b>\n"
-                f"👤 {m.from_user.full_name} (ID: {uid})\n"
-                f"💵 Сумма: {amount}$\n"
-                f"💳 Кошелёк: <code>{wallet}</code>",
-                reply_markup=admin_withdraw_kb(wid),
-                parse_mode="
+    cur.execute("""
+        SELECT user_id, full_name, username, balance
+        FROM users ORDER BY user_id DESC LIMIT 30
+    """)
+    rows = cur.fetchall()
+    if not rows:
+        await m.answer("Пользователей нет.")
+        return
+    text = "👥 <b>Последние пользователи</b>\n\n"
+    for uid, name, username, bal in rows:
+        text
