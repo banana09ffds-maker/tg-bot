@@ -45,9 +45,15 @@ def gi(k):
 
 def nw(): return datetime.utcnow().strftime("%d.%m %H:%M")
 
+def reg(m: M):
+    q.execute("INSERT OR IGNORE INTO u(user_id,name,username) VALUES(?,?,?)", (m.from_user.id, m.from_user.full_name, m.from_user.username or ""))
+    cn.commit()
+
 async def ph(m, k, cap, kb=None):
     try: await m.answer_photo(gi(k), caption=cap, reply_markup=kb, parse_mode="HTML")
     except: await m.answer(cap, reply_markup=kb, parse_mode="HTML")
+
+WELCOME = "👋 <b>Добро пожаловать в приемку Милкиса!</b>\n\nЗдесь вы можете оформить заявку, следить за балансом и выводить средства.\n\nВыберите действие ниже 👇"
 
 def bt():
     return RK(keyboard=[
@@ -68,14 +74,14 @@ def skb(u): return IK(inline_keyboard=[[IB(text="↩️ Ответить", callb
 
 @d.message(CommandStart())
 async def st(m: M):
-    q.execute("INSERT OR IGNORE INTO u(user_id,name,username) VALUES(?,?,?)", (m.from_user.id, m.from_user.full_name, m.from_user.username or ""))
-    cn.commit()
-    await ph(m, "h", "👋 <b>Добро пожаловать в приемку Милкиса!</b>\n\nЗдесь вы можете оформить заявку, следить за балансом и выводить средства.\n\nВыберите действие ниже 👇", bt())
+    reg(m)
+    await ph(m, "h", WELCOME, bt())
     await m.answer("Главное меню:", reply_markup=mk())
 
 @d.message(F.text == "🏠 Главная")
 async def hm(m: M):
-    await ph(m, "h", "🏠 <b>Приемка Милкиса</b>\n\nВыберите раздел 👇", mk())
+    reg(m)
+    await ph(m, "h", WELCOME, mk())
 
 @d.message(F.text == "📲 Подключить")
 async def of(m: M): await offers(m)
@@ -221,6 +227,7 @@ async def ab(m: M):
 @d.message(Command("stats"))
 async def sts(m: M):
     if m.from_user.id != A: return
+    reg(m)
     u = q.execute("SELECT COUNT(*) FROM u").fetchone()[0]
     a = q.execute("SELECT COUNT(*) FROM a").fetchone()[0]
     w = q.execute("SELECT COUNT(*) FROM wd").fetchone()[0]
@@ -281,6 +288,7 @@ async def sp(m: M):
 
 @d.message(F.photo | F.text)
 async def am(m: M):
+    reg(m)
     if (m.text or "").startswith("/"): return
     uid = m.from_user.id
     t = m.text or m.caption or ""
