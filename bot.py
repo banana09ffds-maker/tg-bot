@@ -58,6 +58,22 @@ CREATE TABLE IF NOT EXISTS history (
     created TEXT
 )
 """)
+cur.execute("""
+CREATE TABLE IF NOT EXISTS wallets (
+    user_id INTEGER PRIMARY KEY,
+    address TEXT
+)
+""")
+cur.execute("""
+CREATE TABLE IF NOT EXISTS withdrawals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER,
+    amount INTEGER,
+    address TEXT,
+    status TEXT DEFAULT 'new',
+    created TEXT
+)
+""")
 conn.commit()
 
 for alter in [
@@ -87,6 +103,8 @@ IMG = {
     "history": "https://images.unsplash.com/photo-1554224154-26032ffc0d07?w=800&q=80",
     "faq":     "https://images.unsplash.com/photo-1516321318423-f06f85e504b3?w=800&q=80",
     "support": "https://images.unsplash.com/photo-1521737604893-d14cc237f11d?w=800&q=80",
+    "wallet":  "https://images.unsplash.com/photo-1621761191319-c6fb62004040?w=800&q=80",
+    "withdraw":"https://images.unsplash.com/photo-1639762681485-074b7f938ba0?w=800&q=80",
 }
 
 cur.execute("SELECT COUNT(*) FROM offers")
@@ -121,6 +139,12 @@ def get_user(uid, username="", full_name=""):
             (uid, username, full_name)
         )
         conn.commit()
+
+
+def get_wallet(uid):
+    cur.execute("SELECT address FROM wallets WHERE user_id=?", (uid,))
+    row = cur.fetchone()
+    return row[0] if row else ""
 
 
 async def send_photo_safe(message: types.Message, url: str, caption: str, reply_markup=None):
@@ -197,7 +221,13 @@ def profile_kb(uid):
     cur.execute("SELECT hidden FROM users WHERE user_id=?", (uid,))
     row = cur.fetchone()
     hidden = row[0] if row else 0
+    wallet = get_wallet(uid)
+    wallet_btn = (
+        f"💳 Кошелёк: {wallet[:6]}...{wallet[-4:]}"
+        if wallet else "💳 Привязать кошелёк"
+    )
     k = types.InlineKeyboardMarkup()
+    k.add(types.InlineKeyboardButton(wallet_btn, callback_data="bind_wallet"))
     k.add(types.InlineKeyboardButton("↗️ Вывести · TRC20", callback_data="withdraw"))
     k.add(
         types.InlineKeyboardButton("📜 История", callback_data="history"),
@@ -226,6 +256,15 @@ def admin_app_kb(app_id):
 def admin_support_kb(user_id):
     k = types.InlineKeyboardMarkup()
     k.add(types.InlineKeyboardButton("↩️ Ответить", callback_data=f"reply:{user_id}"))
+    return k
+
+
+def admin_withdraw_kb(wid):
+    k = types.InlineKeyboardMarkup()
+    k.add(
+        types.InlineKeyboardButton("✅ Выплачено", callback_data=f"w_approve:{wid}"),
+        types.InlineKeyboardButton("❌ Отклонить", callback_data=f"w_reject:{wid}"),
+    )
     return k
 
 
@@ -419,9 +458,49 @@ async def cb_hide(cb: types.CallbackQuery):
     await cb_profile(cb)
 
 
+# ===== ПРИВЯЗКА КОШЕЛЬКА =====
+@dp.callback_query_handler(lambda c: c.data == "bind_wallet")
+async def cb_bind_wallet(cb: types.CallbackQuery):
+    wallet = get_wallet(cb.from_user.id)
+    if wallet:
+        await cb.answer(f"Кошелёк уже привязан: {wallet[:8]}...{wallet[-6:]}", show_alert=True)
+        return
+    if not hasattr(dp, "wallet_mode"):
+        dp.wallet_mode = {}
+    dp.wallet_mode[cb.from_user.id] = True
+    await send_photo_safe(
+        cb.message, IMG["wallet"],
+        "💳 <b>Привязка кошелька</b>\n\n"
+        "Отправьте ваш <b>TRC20</b> адрес USDT (начинается на <code>T</code>, 34 символа)."
+    )
+    await cb.answer()
+
+
+# ===== ВЫВОД =====
 @dp.callback_query_handler(lambda c: c.data == "withdraw")
 async def cb_withdraw(cb: types.CallbackQuery):
-    await cb.answer("Вывод пока недоступен (демо)", show_alert=True)
+    uid = cb.from_user.id
+    wallet = get_wallet(uid)
+    if not wallet:
+        await cb.answer("Сначала привяжите кошелёк!", show_alert=True)
+        return
+    cur.execute("SELECT balance FROM users WHERE user_id=?", (uid,))
+    row = cur.fetchone()
+    bal = row[0] if row else 0
+    if bal <= 0:
+        await cb.answer("Недостаточно средств для вывода", show_alert=True)
+        return
+    if not hasattr(dp, "withdraw_mode"):
+        dp.withdraw_mode = {}
+    dp.withdraw_mode[uid] = True
+    await send_photo_safe(
+        cb.message, IMG["withdraw"],
+        f"↗️ <b>Вывод на TRC20</b>\n\n"
+        f"Доступно: <b>{bal}$</b>\n"
+        f"Кошелёк: <code>{wallet}</code>\n\n"
+        f"Отправьте сумму для вывода (число):"
+    )
+    await cb.answer()
 
 
 @dp.callback_query_handler(lambda c: c.data == "history")
@@ -482,7 +561,7 @@ async def cb_reply(cb: types.CallbackQuery):
     await cb.answer()
 
 
-# ===== ОДОБРЕНИЕ / ОТКЛОНЕНИЕ =====
+# ===== ОДОБРЕНИЕ / ОТКЛОНЕНИЕ ЗАЯВОК =====
 @dp.callback_query_handler(lambda c: c.data.startswith("approve:"))
 async def cb_approve(cb: types.CallbackQuery):
     if cb.from_user.id != ADMIN_ID:
@@ -521,6 +600,65 @@ async def cb_reject(cb: types.CallbackQuery):
     await cb.answer("Отклонено ❌")
 
 
+# ===== ОДОБРЕНИЕ / ОТКЛОНЕНИЕ ВЫВОДА =====
+@dp.callback_query_handler(lambda c: c.data.startswith("w_approve:"))
+async def cb_w_approve(cb: types.CallbackQuery):
+    if cb.from_user.id != ADMIN_ID:
+        await cb.answer("Нет доступа", show_alert=True)
+        return
+    wid = int(cb.data.split(":")[1])
+    cur.execute("SELECT user_id, amount, address, status FROM withdrawals WHERE id=?", (wid,))
+    row = cur.fetchone()
+    if not row or row[3] != "new":
+        await cb.answer("Заявка уже обработана", show_alert=True)
+        return
+    user_id, amount, address, _ = row
+    cur.execute("UPDATE withdrawals SET status='paid' WHERE id=?", (wid,))
+    cur.execute("UPDATE users SET balance = balance - ? WHERE user_id=?", (amount, user_id))
+    cur.execute(
+        "INSERT INTO history (user_id, amount, comment, created) VALUES (?,?,?,?)",
+        (user_id, -amount, f"Вывод на TRC20 {address[:8]}...", now())
+    )
+    conn.commit()
+    try:
+        await bot.send_message(
+            user_id,
+            f"✅ <b>Вывод #{wid} одобрен!</b>\n\n"
+            f"💸 Сумма: {amount}$\n"
+            f"💳 Кошелёк: <code>{address}</code>"
+        )
+    except Exception:
+        pass
+    await cb.message.edit_reply_markup(reply_markup=None)
+    await cb.answer("Выплачено ✅")
+
+
+@dp.callback_query_handler(lambda c: c.data.startswith("w_reject:"))
+async def cb_w_reject(cb: types.CallbackQuery):
+    if cb.from_user.id != ADMIN_ID:
+        await cb.answer("Нет доступа", show_alert=True)
+        return
+    wid = int(cb.data.split(":")[1])
+    cur.execute("SELECT user_id, amount, status FROM withdrawals WHERE id=?", (wid,))
+    row = cur.fetchone()
+    if not row or row[2] != "new":
+        await cb.answer("Заявка уже обработана", show_alert=True)
+        return
+    user_id, amount, _ = row
+    cur.execute("UPDATE withdrawals SET status='rejected' WHERE id=?", (wid,))
+    conn.commit()
+    try:
+        await bot.send_message(
+            user_id,
+            f"❌ <b>Вывод #{wid} отклонён.</b>\n\n"
+            f"Сумма {amount}$ возвращена на баланс."
+        )
+    except Exception:
+        pass
+    await cb.message.edit_reply_markup(reply_markup=None)
+    await cb.answer("Отклонено ❌")
+
+
 # ===== АДМИН-КОМАНДЫ =====
 @dp.message_handler(commands=["orders"])
 async def cmd_orders(m: types.Message):
@@ -538,6 +676,28 @@ async def cmd_orders(m: types.Message):
     text = "📦 <b>Последние заявки</b>\n\n"
     for aid, name, status, data, created in rows:
         text += f"#{aid} — {name or '—'} — <i>{status}</i>\n{created}\n{data[:50]}\n\n"
+    await m.answer(text)
+
+
+@dp.message_handler(commands=["withdrawals"])
+async def cmd_withdrawals(m: types.Message):
+    if m.from_user.id != ADMIN_ID:
+        return
+    cur.execute("""
+        SELECT w.id, u.full_name, w.amount, w.address, w.status, w.created
+        FROM withdrawals w LEFT JOIN users u ON u.user_id = w.user_id
+        ORDER BY w.id DESC LIMIT 15
+    """)
+    rows = cur.fetchall()
+    if not rows:
+        await m.answer("Заявок на вывод нет.")
+        return
+    text = "💸 <b>Заявки на вывод</b>\n\n"
+    for wid, name, amount, address, status, created in rows:
+        text += (
+            f"#{wid} — {name or '—'} — {amount}$ — <i>{status}</i>\n"
+            f"{created}\n<code>{address}</code>\n\n"
+        )
     await m.answer(text)
 
 
@@ -602,118 +762,4 @@ async def cmd_add_balance(m: types.Message):
 async def cmd_ping(m: types.Message):
     if m.from_user.id != ADMIN_ID:
         return
-    await m.answer("🏓 Понг! Бот работает.")
-
-
-# ===== ОБЩИЙ ХЭНДЛЕР (ПОСЛЕДНИМ) =====
-@dp.message_handler(
-    lambda m: not (m.text or "").startswith("/")
-    and (m.text or "") not in [
-        "📲 Подключить", "📋 Заявки", "👤 Профиль",
-        "💬 Поддержка", "🏠 Главная"
-    ]
-)
-async def save_app(m: types.Message):
-    uid = m.from_user.id
-    text = m.text or m.caption or ""
-
-    # ответ админа на поддержку
-    admin_reply_to = getattr(dp, "admin_reply_to", {})
-    if uid == ADMIN_ID and uid in admin_reply_to:
-        target = admin_reply_to.pop(uid)
-        try:
-            await bot.send_message(target, f"💬 <b>Ответ поддержки:</b>\n{text}")
-            await m.answer("✅ Ответ отправлен.")
-        except Exception as e:
-            await m.answer(f"❌ Не удалось отправить: {e}")
-        return
-
-    # пользователь в режиме поддержки
-    support_mode = getattr(dp, "support_mode", {})
-    if uid not in (ADMIN_ID,) and support_mode.get(uid):
-        support_mode.pop(uid, None)
-        await m.answer("✅ Сообщение отправлено в поддержку.")
-        try:
-            await bot.send_message(
-                ADMIN_ID,
-                f"💬 <b>Поддержка</b>\n"
-                f"👤 {m.from_user.full_name} (ID: {uid})\n"
-                f"📝 {text}",
-                reply_markup=admin_support_kb(uid)
-            )
-        except Exception as e:
-            print("support send error:", e)
-        return
-
-    # обычная заявка
-    pending = getattr(dp, "pending", {})
-    oid = pending.get(uid)
-    photo_id = ""
-    if m.photo:
-        photo_id = m.photo[-1].file_id
-
-    cur.execute(
-        "INSERT INTO applications (user_id, offer_id, data, created, photo_id) VALUES (?,?,?,?,?)",
-        (uid, oid, text, now(), photo_id)
-    )
-    app_id = cur.lastrowid
-    conn.commit()
-
-    await m.answer(f"✅ <b>Заявка #{app_id} принята!</b>\nОжидайте ответа администратора.")
-
-    try:
-        if photo_id:
-            await bot.send_photo(
-                ADMIN_ID,
-                photo_id,
-                caption=(
-                    f"🔔 Новая заявка #{app_id}\n"
-                    f"👤 {m.from_user.full_name} (ID: {uid})\n"
-                    f"📝 {text}"
-                ),
-                reply_markup=admin_app_kb(app_id)
-            )
-        else:
-            await bot.send_message(
-                ADMIN_ID,
-                f"🔔 Новая заявка #{app_id}\n"
-                f"👤 {m.from_user.full_name} (ID: {uid})\n"
-                f"📝 {text}",
-                reply_markup=admin_app_kb(app_id)
-            )
-    except Exception as e:
-        print("Админ не уведомлён:", e)
-
-
-# ===== ВЕБ-ЗАГЛУШКА + АВТОПИНГ =====
-app = Flask(__name__)
-
-
-@app.route("/")
-def health():
-    return "Bot is running"
-
-
-def self_ping():
-    url = os.environ.get("SELF_URL", "https://tg-bot-govu.onrender.com")
-    while True:
-        try:
-            requests.get(url, timeout=10)
-            print("Ping ok")
-        except Exception as e:
-            print("Ping error:", e)
-        time.sleep(300)
-
-
-def run_bot():
-    print("Бот запущен...")
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    executor.start_polling(dp, skip_updates=True, loop=loop)
-
-
-if __name__ == "__main__":
-    threading.Thread(target=run_bot, daemon=True).start()
-    threading.Thread(target=self_ping, daemon=True).start()
-    port = int(os.environ.get("PORT", 10000))
-    app.run(host="0.0.0.0", port=port)
+    await m.answer("
