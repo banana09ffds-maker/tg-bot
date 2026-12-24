@@ -8,10 +8,8 @@ from datetime import datetime, timedelta
 from flask import Flask
 from aiogram import Bot, Dispatcher, executor, types
 
-# ===== ЗАМЕНИ ТОЛЬКО ЭТУ СТРОКУ =====
 BOT_TOKEN = "9297937976:AAHijJrbnwZunHLFNH4IB8kNpk3sst9Xkj4"
 ADMIN_ID = 1103932791
-# =====================================
 
 bot = Bot(token=BOT_TOKEN, parse_mode=types.ParseMode.HTML)
 dp = Dispatcher(bot)
@@ -36,7 +34,8 @@ CREATE TABLE IF NOT EXISTS offers (
     title TEXT,
     price TEXT,
     hold TEXT,
-    instruction TEXT
+    instruction TEXT,
+    image_url TEXT DEFAULT ''
 )
 """)
 cur.execute("""
@@ -60,23 +59,49 @@ CREATE TABLE IF NOT EXISTS history (
 """)
 conn.commit()
 
-# миграция на случай старой базы (добавляем category)
-try:
-    cur.execute("ALTER TABLE offers ADD COLUMN category TEXT DEFAULT 'Основное'")
-    conn.commit()
-except Exception:
-    pass
+# миграции
+for alter in [
+    "ALTER TABLE offers ADD COLUMN image_url TEXT DEFAULT ''",
+    "ALTER TABLE offers ADD COLUMN category TEXT DEFAULT 'Основное'",
+]:
+    try:
+        cur.execute(alter)
+        conn.commit()
+    except Exception:
+        pass
 
+# ===== ТЕМАТИЧЕСКИЕ КАРТИНКИ =====
+CATEGORY_IMAGES = {
+    "Основное": "https://picsum.photos/seed/cat_main/800/400",
+    "Премиум":  "https://picsum.photos/seed/cat_premium/800/400",
+}
+DEFAULT_IMG = "https://picsum.photos/seed/cat_default/800/400"
+
+IMG = {
+    "home":    "https://picsum.photos/seed/zaym_home/800/400",
+    "cats":    "https://picsum.photos/seed/zaym_cats/800/400",
+    "offers":  "https://picsum.photos/seed/zaym_offers/800/400",
+    "apps":    "https://picsum.photos/seed/zaym_apps/800/400",
+    "profile": "https://picsum.photos/seed/zaym_profile/800/400",
+    "history": "https://picsum.photos/seed/zaym_history/800/400",
+    "faq":     "https://picsum.photos/seed/zaym_faq/800/400",
+}
+
+# демо-офферы, если пусто
 cur.execute("SELECT COUNT(*) FROM offers")
 if cur.fetchone()[0] == 0:
     demo = [
-        ("Основное", "Альфа-Банк · 60$", "60$", "3–4 ч", "Пришлите номер +7 и фото"),
-        ("Основное", "Газпромбанк · 40$", "40$", "2–3 ч", "Пришлите номер +7 и фото"),
-        ("Основное", "ВТБ · 45$", "45$", "2–3 ч", "Пришлите номер +7 и фото"),
-        ("Премиум", "Т-Банк · 80$", "80$", "4–5 ч", "Пришлите номер +7 и селфи"),
+        ("Основное", "Альфа-Банк · 60$", "60$", "3–4 ч",
+         "Пришлите номер +7 и фото", CATEGORY_IMAGES["Основное"]),
+        ("Основное", "Газпромбанк · 40$", "40$", "2–3 ч",
+         "Пришлите номер +7 и фото", CATEGORY_IMAGES["Основное"]),
+        ("Основное", "ВТБ · 45$", "45$", "2–3 ч",
+         "Пришлите номер +7 и фото", CATEGORY_IMAGES["Основное"]),
+        ("Премиум", "Т-Банк · 80$", "80$", "4–5 ч",
+         "Пришлите номер +7 и селфи", CATEGORY_IMAGES["Премиум"]),
     ]
     cur.executemany(
-        "INSERT INTO offers (category, title, price, hold, instruction) VALUES (?,?,?,?,?)",
+        "INSERT INTO offers (category, title, price, hold, instruction, image_url) VALUES (?,?,?,?,?,?)",
         demo
     )
     conn.commit()
@@ -84,7 +109,6 @@ if cur.fetchone()[0] == 0:
 
 # ===== УТИЛИТЫ =====
 def now():
-    """Московское время"""
     return (datetime.utcnow() + timedelta(hours=3)).strftime("%d.%m.%Y %H:%M")
 
 
@@ -98,11 +122,14 @@ def get_user(uid, username="", full_name=""):
         conn.commit()
 
 
-# ===== КАРТИНКИ (JPEG, Telegram их принимает) =====
-IMG_HOME = "https://picsum.photos/seed/home/800/400"
-IMG_OFFERS = "https://picsum.photos/seed/offers/800/400"
-IMG_APPS = "https://picsum.photos/seed/apps/800/400"
-IMG_PROFILE = "https://picsum.photos/seed/profile/800/400"
+async def send_photo_safe(message: types.Message, url: str, caption: str, reply_markup=None):
+    if url:
+        try:
+            await message.answer_photo(url, caption=caption, reply_markup=reply_markup)
+            return
+        except Exception as e:
+            print("photo error:", e)
+    await message.answer(caption, reply_markup=reply_markup)
 
 
 # ===== КЛАВИАТУРЫ =====
@@ -183,22 +210,16 @@ def admin_app_kb(app_id):
 @dp.message_handler(commands=["start"])
 async def start(m: types.Message):
     get_user(m.from_user.id, m.from_user.username or "", m.from_user.full_name)
-    try:
-        await m.answer_photo(
-            IMG_HOME,
-            caption="🏠 <b>Главная</b>\n\nДобро пожаловать! Выберите действие ниже 👇",
-            reply_markup=main_kb()
-        )
-    except Exception:
-        await m.answer(
-            "🏠 <b>Главная</b>\n\nДобро пожаловать! Выберите действие ниже 👇",
-            reply_markup=main_kb()
-        )
+    await send_photo_safe(
+        m, IMG["home"],
+        "🏠 <b>Главная</b>\n\nДобро пожаловать! Выберите действие ниже 👇",
+        main_kb()
+    )
 
 
 @dp.callback_query_handler(lambda c: c.data == "home")
 async def cb_home(cb: types.CallbackQuery):
-    await cb.message.edit_text(
+    await cb.message.answer(
         "🏠 <b>Главная</b>\n\nВыберите действие ниже 👇",
         reply_markup=main_kb()
     )
@@ -207,9 +228,10 @@ async def cb_home(cb: types.CallbackQuery):
 
 @dp.callback_query_handler(lambda c: c.data == "offers")
 async def cb_offers(cb: types.CallbackQuery):
-    await cb.message.edit_text(
+    await send_photo_safe(
+        cb.message, IMG["cats"],
         "📂 <b>Категории</b>\n\nВыберите категорию:",
-        reply_markup=categories_kb()
+        categories_kb()
     )
     await cb.answer()
 
@@ -217,9 +239,11 @@ async def cb_offers(cb: types.CallbackQuery):
 @dp.callback_query_handler(lambda c: c.data.startswith("cat:"))
 async def cb_cat(cb: types.CallbackQuery):
     cat = cb.data.split(":", 1)[1]
-    await cb.message.edit_text(
+    img = CATEGORY_IMAGES.get(cat, DEFAULT_IMG)
+    await send_photo_safe(
+        cb.message, img,
         f"📂 <b>{cat}</b>\n\nВыберите оффер:",
-        reply_markup=offers_by_cat_kb(cat)
+        offers_by_cat_kb(cat)
     )
     await cb.answer()
 
@@ -227,15 +251,16 @@ async def cb_cat(cb: types.CallbackQuery):
 @dp.callback_query_handler(lambda c: c.data.startswith("offer:"))
 async def cb_offer(cb: types.CallbackQuery):
     oid = int(cb.data.split(":")[1])
-    cur.execute("SELECT title, price, hold, instruction FROM offers WHERE id=?", (oid,))
+    cur.execute("SELECT title, price, hold, instruction, image_url FROM offers WHERE id=?", (oid,))
     row = cur.fetchone()
     if not row:
         await cb.answer("Оффер не найден", show_alert=True)
         return
-    title, price, hold, instr = row
-    await cb.message.edit_text(
+    title, price, hold, instr, image_url = row
+    await send_photo_safe(
+        cb.message, image_url or IMG["offers"],
         f"<b>{title}</b>\n💰 {price}\n⏱ Холд · {hold}\n{instr}",
-        reply_markup=offer_kb(oid)
+        offer_kb(oid)
     )
     await cb.answer()
 
@@ -268,7 +293,7 @@ async def cb_apps(cb: types.CallbackQuery):
     k = types.InlineKeyboardMarkup()
     k.add(types.InlineKeyboardButton("📲 Новая заявка", callback_data="offers"))
     k.add(types.InlineKeyboardButton("🏠 Главная", callback_data="home"))
-    await cb.message.answer(text, reply_markup=k)
+    await send_photo_safe(cb.message, IMG["apps"], text, k)
     await cb.answer()
 
 
@@ -280,9 +305,10 @@ async def cb_profile(cb: types.CallbackQuery):
     bal = row[0] if row else 0
     hidden = row[1] if row else 0
     shown = "***" if hidden else f"{bal}$"
-    await cb.message.answer(
+    await send_photo_safe(
+        cb.message, IMG["profile"],
         f"👤 <b>Профиль</b>\n\nДоступно <b>{shown}</b>\nЗдесь появятся начисления",
-        reply_markup=profile_kb(uid)
+        profile_kb(uid)
     )
     await cb.answer()
 
@@ -296,7 +322,6 @@ async def cb_hide(cb: types.CallbackQuery):
     cur.execute("UPDATE users SET hidden=? WHERE user_id=?", (0 if hidden else 1, uid))
     conn.commit()
     await cb.answer("Готово 👁")
-    await cb.message.delete()
     await cb_profile(cb)
 
 
@@ -318,7 +343,7 @@ async def cb_history(cb: types.CallbackQuery):
     else:
         for amount, comment, created in rows:
             text += f"{created} — {amount}$ — {comment}\n"
-    await cb.message.answer(text)
+    await send_photo_safe(cb.message, IMG["history"], text)
     await cb.answer()
 
 
@@ -329,14 +354,15 @@ async def cb_notify(cb: types.CallbackQuery):
 
 @dp.callback_query_handler(lambda c: c.data == "faq")
 async def cb_faq(cb: types.CallbackQuery):
-    await cb.message.answer(
+    await send_photo_safe(
+        cb.message, IMG["faq"],
         "❓ <b>Частые вопросы</b>\n\nЭто демо-сервис заявок.\n"
         "Все операции должны соответствовать законодательству."
     )
     await cb.answer()
 
 
-# ===== ОДОБРЕНИЕ / ОТКЛОНЕНИЕ ЗАЯВОК (АДМИН) =====
+# ===== ОДОБРЕНИЕ / ОТКЛОНЕНИЕ =====
 @dp.callback_query_handler(lambda c: c.data.startswith("approve:"))
 async def cb_approve(cb: types.CallbackQuery):
     if cb.from_user.id != ADMIN_ID:
@@ -402,7 +428,7 @@ async def cmd_add_offer(m: types.Message):
     parts = m.text.split(maxsplit=1)
     if len(parts) < 2 or "|" not in parts[1]:
         await m.answer(
-            "Формат: <code>/add_offer Категория | Название | Цена | Холд | Инструкция</code>"
+            "Формат: <code>/add_offer Категория | Название | Цена | Холд | Инструкция | Картинка(URL)</code>"
         )
         return
     f = [x.strip() for x in parts[1].split("|")]
@@ -414,9 +440,10 @@ async def cmd_add_offer(m: types.Message):
     price = f[2] if len(f) > 2 else "0$"
     hold = f[3] if len(f) > 3 else "—"
     instr = f[4] if len(f) > 4 else ""
+    img = f[5] if len(f) > 5 else ""
     cur.execute(
-        "INSERT INTO offers (category, title, price, hold, instruction) VALUES (?,?,?,?,?)",
-        (category, title, price, hold, instr)
+        "INSERT INTO offers (category, title, price, hold, instruction, image_url) VALUES (?,?,?,?,?,?)",
+        (category, title, price, hold, instr, img)
     )
     conn.commit()
     await m.answer(f"✅ Оффер «{title}» добавлен в категорию «{category}».")
@@ -437,7 +464,6 @@ async def cmd_add_balance(m: types.Message):
         await m.answer("user_id и сумма должны быть числами.")
         return
     comment = parts[3] if len(parts) > 3 else "Начисление"
-    # чтобы работало даже если пользователь не делал /start
     cur.execute("INSERT OR IGNORE INTO users (user_id) VALUES (?)", (uid,))
     cur.execute("UPDATE users SET balance = balance + ? WHERE user_id=?", (amount, uid))
     cur.execute(
@@ -459,7 +485,7 @@ async def cmd_ping(m: types.Message):
     await m.answer("🏓 Понг! Бот работает.")
 
 
-# ===== ОБЩИЙ ХЭНДЛЕР (НЕ КОМАНДЫ) =====
+# ===== ОБЩИЙ ХЭНДЛЕР =====
 @dp.message_handler(lambda m: not m.text.startswith("/"))
 async def save_app(m: types.Message):
     uid = m.from_user.id
@@ -494,7 +520,6 @@ def health():
 
 
 def self_ping():
-    """Пингуем свой URL, чтобы Render не засыпал."""
     url = os.environ.get("SELF_URL", "https://tg-bot-govu.onrender.com")
     while True:
         try:
@@ -502,7 +527,7 @@ def self_ping():
             print("Ping ok")
         except Exception as e:
             print("Ping error:", e)
-        time.sleep(300)  # каждые 5 минут
+        time.sleep(300)
 
 
 def run_bot():
