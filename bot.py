@@ -1,367 +1,617 @@
-import os, sqlite3, asyncio, threading, csv, io
-from datetime import datetime
-from flask import Flask
+import os
+import asyncio
+import sqlite3
+import html
+import logging
+from datetime import datetime, timezone
+
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import CommandStart, Command
-from aiogram.types import Message as M, CallbackQuery as C, InlineKeyboardMarkup as IK, InlineKeyboardButton as IB, ReplyKeyboardMarkup as RK, KeyboardButton as KB, BufferedInputFile as BF
+from aiogram.types import (
+    Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton,
+    ReplyKeyboardMarkup, KeyboardButton, BufferedInputFile
+)
+from aiogram.fsm.storage.memory import MemoryStorage
 
-T = "9297937976:AAHijJrbnwZunHLFNH4IB8kNpk3sst9Xkj4"
-A = 1103932791
-b = Bot(T)
-d = Dispatcher()
-cn = sqlite3.connect("bot.db", check_same_thread=False)
-q = cn.cursor()
+# ================= CONFIG =================
+BOT_TOKEN = os.getenv("BOT_TOKEN", "9297937976:AAHC6DAn3vh1dvkF_JdQpfVLuIqsX1r6taM").strip()
+ADMIN_ID = int(os.getenv("ADMIN_ID", "1103932791"))
+DB_PATH = os.getenv("DB_PATH", "milkis.db")
 
-q.executescript("""
-CREATE TABLE IF NOT EXISTS u(user_id INTEGER PRIMARY KEY,name TEXT,username TEXT,balance INTEGER DEFAULT 0);
-CREATE TABLE IF NOT EXISTS o(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT,price TEXT,info TEXT);
-CREATE TABLE IF NOT EXISTS a(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER,data TEXT,status TEXT DEFAULT 'new',created TEXT,photo TEXT DEFAULT '');
-CREATE TABLE IF NOT EXISTS w(user_id INTEGER PRIMARY KEY,address TEXT);
-CREATE TABLE IF NOT EXISTS wd(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER,amount INTEGER,address TEXT,status TEXT DEFAULT 'new',created TEXT);
-CREATE TABLE IF NOT EXISTS s(k TEXT PRIMARY KEY,v TEXT);
+if not BOT_TOKEN:
+    raise RuntimeError("Set BOT_TOKEN environment variable.")
+if not ADMIN_ID:
+    raise RuntimeError("Set ADMIN_ID environment variable.")
+
+logging.basicConfig(level=logging.INFO)
+log = logging.getLogger("milkis")
+
+bot = Bot(BOT_TOKEN)
+dp = Dispatcher(storage=MemoryStorage())
+
+# ================= DATABASE =================
+db = sqlite3.connect(DB_PATH, check_same_thread=False)
+db.row_factory = sqlite3.Row
+db.execute("PRAGMA journal_mode=WAL")
+db.execute("PRAGMA foreign_keys=ON")
+
+db.executescript("""
+CREATE TABLE IF NOT EXISTS users (
+    user_id INTEGER PRIMARY KEY,
+    full_name TEXT NOT NULL DEFAULT '',
+    username TEXT NOT NULL DEFAULT '',
+    balance_cents INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS offers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    category TEXT NOT NULL DEFAULT 'Основное',
+    title TEXT NOT NULL,
+    reward_cents INTEGER NOT NULL,
+    hold_text TEXT NOT NULL DEFAULT 'После проверки',
+    description TEXT NOT NULL DEFAULT '',
+    active INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS applications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    offer_id INTEGER NOT NULL,
+    details TEXT NOT NULL,
+    proof_file_id TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'new',
+    reward_cents INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    reviewed_at TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY(user_id) REFERENCES users(user_id),
+    FOREIGN KEY(offer_id) REFERENCES offers(id)
+);
+CREATE TABLE IF NOT EXISTS ledger (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    amount_cents INTEGER NOT NULL,
+    note TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS payouts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    amount_cents INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'new',
+    created_at TEXT NOT NULL,
+    reviewed_at TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS support_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    message TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """)
-cn.commit()
+db.commit()
 
-if q.execute("SELECT COUNT(*) FROM o").fetchone()[0] == 0:
-    q.executemany("INSERT INTO o(title,price,info) VALUES(?,?,?)", [
-        ("Альфа-Банк · 60$", "60$", "Пришлите номер +7 и фото"),
-        ("ВТБ · 45$", "45$", "Пришлите номер +7 и фото"),
-        ("Т-Банк · 80$", "80$", "Пришлите номер +7 и селфи"),
+def now():
+    return datetime.now(timezone.utc).astimezone().strftime("%d.%m.%Y %H:%M")
+
+def money(cents: int) -> str:
+    return f"${cents / 100:.2f}"
+
+def cents_from_text(value: str) -> int:
+    return int(round(float(value.replace(",", ".")) * 100))
+
+def is_admin(user_id: int) -> bool:
+    return user_id == ADMIN_ID
+
+def ensure_user(user):
+    db.execute(
+        """INSERT INTO users(user_id, full_name, username, created_at)
+           VALUES(?,?,?,?)
+           ON CONFLICT(user_id) DO UPDATE SET
+             full_name=excluded.full_name, username=excluded.username""",
+        (user.id, user.full_name or "", user.username or "", now())
+    )
+    db.commit()
+
+def user_balance(user_id: int) -> int:
+    row = db.execute("SELECT balance_cents FROM users WHERE user_id=?", (user_id,)).fetchone()
+    return int(row["balance_cents"]) if row else 0
+
+def credit(user_id: int, amount_cents: int, note: str):
+    if amount_cents <= 0:
+        raise ValueError("Amount must be positive")
+    with db:
+        db.execute("UPDATE users SET balance_cents=balance_cents+? WHERE user_id=?",
+                   (amount_cents, user_id))
+        db.execute("INSERT INTO ledger(user_id,amount_cents,note,created_at) VALUES(?,?,?,?)",
+                   (user_id, amount_cents, note, now()))
+
+# ================= UI =================
+def bottom_menu():
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text="📲 Предложения"), KeyboardButton(text="📋 Заявки")],
+            [KeyboardButton(text="👤 Профиль"), KeyboardButton(text="💬 Поддержка")],
+            [KeyboardButton(text="🏠 Главная")]
+        ], resize_keyboard=True
+    )
+
+def kb(rows):
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=label, callback_data=data) for label, data in row]
+        for row in rows
     ])
-    cn.commit()
 
-D = {
-    "h": "https://images.unsplash.com/photo-1554224155-8d04cb21cd6c?w=800&q=80",
-    "o": "https://images.unsplash.com/photo-1621761191319-c6fb62004040?w=800&q=80",
-    "a": "https://images.unsplash.com/photo-1450101499163-c8848c66ca85?w=800&q=80",
-    "p": "https://images.unsplash.com/photo-1639762681485-074b7f938ba0?w=800&q=80",
-    "s": "https://images.unsplash.com/photo-1521737604893-d14cc237f11d?w=800&q=80",
-    "w": "https://images.unsplash.com/photo-1621416894569-0f39ed31d247?w=800&q=80",
-}
-
-def gi(k):
-    r = q.execute("SELECT v FROM s WHERE k=?", (k,)).fetchone()
-    return r[0] if r else D.get(k, D["h"])
-
-def nw(): return datetime.utcnow().strftime("%d.%m %H:%M")
-
-def reg(m: M):
-    q.execute("INSERT OR IGNORE INTO u(user_id,name,username) VALUES(?,?,?)", (m.from_user.id, m.from_user.full_name, m.from_user.username or ""))
-    cn.commit()
-
-async def ph(m, k, cap, kb=None):
-    try: await m.answer_photo(gi(k), caption=cap, reply_markup=kb, parse_mode="HTML")
-    except: await m.answer(cap, reply_markup=kb, parse_mode="HTML")
-
-WELCOME = "👋 <b>Добро пожаловать в приемку Милкиса!</b>\n\nЗдесь вы можете оформить заявку, следить за балансом и выводить средства.\n\nВыберите действие ниже 👇"
-
-def bt():
-    return RK(keyboard=[
-        [KB(text="📲 Подключить"), KB(text="📋 Заявки"), KB(text="👤 Профиль")],
-        [KB(text="💬 Поддержка"), KB(text="🏠 Главная")],
-    ], resize_keyboard=True)
-
-def mk():
-    return IK(inline_keyboard=[
-        [IB(text="📲 Подключить", callback_data="o"), IB(text="📋 Заявки", callback_data="a")],
-        [IB(text="👤 Профиль", callback_data="p")],
-        [IB(text="💬 Поддержка", callback_data="s")],
+def main_kb():
+    return kb([
+        [("📲 Предложения", "offers"), ("📋 Мои заявки", "myapps")],
+        [("👤 Профиль", "profile"), ("💬 Поддержка", "support")],
     ])
 
-def okb(i): return IK(inline_keyboard=[[IB(text="✅ Одобрить", callback_data=f"ok:{i}"), IB(text="❌ Отклонить", callback_data=f"no:{i}")]])
-def wkb(i): return IK(inline_keyboard=[[IB(text="✅ Выплачено", callback_data=f"wok:{i}"), IB(text="❌ Отклонить", callback_data=f"wno:{i}")]])
-def skb(u): return IK(inline_keyboard=[[IB(text="↩️ Ответить", callback_data=f"r:{u}")]])
+def admin_kb():
+    return kb([
+        [("📥 Новые заявки", "adm_apps"), ("💸 Выплаты", "adm_payouts")],
+        [("📦 Предложения", "adm_offers"), ("📊 Статистика", "adm_stats")],
+        [("👥 Пользователи", "adm_users"), ("📤 Экспорт CSV", "adm_export")],
+    ])
 
-@d.message(CommandStart())
-async def st(m: M):
-    reg(m)
-    await ph(m, "h", WELCOME, bt())
-    await m.answer("Главное меню:", reply_markup=mk())
+async def send_home(target):
+    text = (
+        "👑 <b>Приемка Милкиса</b>\n\n"
+        "Здесь можно ознакомиться с предложениями по законной передаче eSIM, "
+        "подать заявку и отслеживать её проверку.\n\n"
+        "Передача должна быть разрешена оператором. Не отправляйте QR-коды, "
+        "коды активации, SMS/OTP, пароли или доступы к личным кабинетам."
+    )
+    if isinstance(target, Message):
+        await target.answer(text, reply_markup=main_kb(), parse_mode="HTML")
+    else:
+        await target.message.answer(text, reply_markup=main_kb(), parse_mode="HTML")
 
-@d.message(F.text == "🏠 Главная")
-async def hm(m: M):
-    reg(m)
-    await ph(m, "h", WELCOME, mk())
+async def show_offers(message: Message):
+    rows = db.execute("SELECT id,category,title,reward_cents,hold_text FROM offers WHERE active=1 ORDER BY category,id").fetchall()
+    if not rows:
+        await message.answer("📦 Пока нет активных предложений. Загляните позже.")
+        return
+    by_cat = {}
+    for r in rows:
+        by_cat.setdefault(r["category"], []).append(r)
+    for category, offers in by_cat.items():
+        lines = [f"📂 <b>{html.escape(category)}</b>"]
+        buttons = []
+        for offer in offers:
+            lines.append(f"• {html.escape(offer['title'])} — <b>{money(offer['reward_cents'])}</b>\n  ⏱ {html.escape(offer['hold_text'])}")
+            buttons.append([(f"Выбрать · {offer['title']}", f"offer:{offer['id']}")])
+        await message.answer("\n".join(lines), reply_markup=kb(buttons), parse_mode="HTML")
 
-@d.message(F.text == "📲 Подключить")
-async def of(m: M): await offers(m)
+async def show_profile(message: Message, user_id: int):
+    balance = user_balance(user_id)
+    await message.answer(
+        f"👤 <b>Профиль</b>\n\nДоступно к выплате: <b>{money(balance)}</b>",
+        reply_markup=kb([
+            [("💸 Запросить выплату", "payout")],
+            [("📜 История", "history"), ("🏠 Главная", "home")]
+        ]), parse_mode="HTML"
+    )
 
-async def offers(m: M):
-    r = q.execute("SELECT id,title,price FROM o").fetchall()
-    k = IK(inline_keyboard=[[IB(text=f"{t} — {p}", callback_data=f"off:{i}")] for i, t, p in r])
-    await ph(m, "o", "📂 <b>Доступные предложения</b>", k)
+async def show_apps(message: Message, user_id: int):
+    rows = db.execute(
+        "SELECT a.id,a.status,a.details,o.title FROM applications a "
+        "JOIN offers o ON o.id=a.offer_id WHERE a.user_id=? ORDER BY a.id DESC LIMIT 15",
+        (user_id,)
+    ).fetchall()
+    if not rows:
+        await message.answer("📋 Заявок пока нет.", reply_markup=main_kb())
+        return
+    status_names = {"new":"🕓 На проверке", "approved":"✅ Одобрена", "rejected":"❌ Отклонена"}
+    text = ["📋 <b>Мои заявки</b>"]
+    for r in rows:
+        text.append(
+            f"\n<b>#{r['id']} · {html.escape(r['title'])}</b>\n"
+            f"{status_names.get(r['status'], r['status'])}\n"
+            f"{html.escape(r['details'][:180])}"
+        )
+    await message.answer("\n".join(text), parse_mode="HTML", reply_markup=main_kb())
 
-@d.message(F.text == "📋 Заявки")
-async def ap(m: M): await apps(m.from_user.id, m)
+# ================= USER FLOW / FSM =================
+# MemoryStorage is intentionally used only for temporary form steps.
+# All submitted applications, balances and payouts are stored in SQLite.
+# If you need form-step recovery after restarts, configure RedisStorage.
 
-async def apps(uid, m: M):
-    r = q.execute("SELECT id,status,data FROM a WHERE user_id=? ORDER BY id DESC LIMIT 10", (uid,)).fetchall()
-    t = "📋 <b>Мои заявки</b>\n\n" + ("\n".join(f"#{i} — {s}\n{x[:40]}" for i, s, x in r) if r else "Пока пусто.")
-    await ph(m, "a", t)
+@dp.message(CommandStart())
+async def start(m: Message):
+    ensure_user(m.from_user)
+    await send_home(m)
+    await m.answer("Меню:", reply_markup=bottom_menu())
 
-@d.message(F.text == "👤 Профиль")
-async def pr(m: M): await prof(m.from_user.id, m)
+@dp.message(Command("admin"))
+async def admin_command(m: Message):
+    if not is_admin(m.from_user.id):
+        return
+    await m.answer("👑 <b>Админ-панель</b>", reply_markup=admin_kb(), parse_mode="HTML")
 
-async def prof(uid, m: M):
-    r = q.execute("SELECT balance FROM u WHERE user_id=?", (uid,)).fetchone() or (0,)
-    x = q.execute("SELECT address FROM w WHERE user_id=?", (uid,)).fetchone()
-    wb = f"💳 {x[0][:6]}...{x[0][-4:]}" if x else "💳 Привязать кошелёк"
-    k = IK(inline_keyboard=[[IB(text=wb, callback_data="b")], [IB(text="↗️ Вывести · TRC20", callback_data="wd")]])
-    await ph(m, "p", f"👤 <b>Профиль</b>\n\nДоступно: <b>{r[0]}$</b>", k)
+@dp.message(F.text == "🏠 Главная")
+async def home_text(m: Message):
+    ensure_user(m.from_user)
+    await send_home(m)
 
-@d.message(F.text == "💬 Поддержка")
-async def su(m: M): await supp(m.from_user.id, m)
+@dp.message(F.text == "📲 Предложения")
+async def offers_text(m: Message):
+    ensure_user(m.from_user)
+    await show_offers(m)
 
-async def supp(uid, m: M):
-    d.sup = getattr(d, "sup", {})
-    d.sup[uid] = True
-    await ph(m, "s", "💬 <b>Поддержка</b>\n\nНапишите ваш вопрос одним сообщением.")
+@dp.message(F.text == "📋 Заявки")
+async def apps_text(m: Message):
+    ensure_user(m.from_user)
+    await show_apps(m, m.from_user.id)
 
-@d.callback_query(F.data == "o")
-async def co(x: C): await offers(x.message); await x.answer()
-@d.callback_query(F.data == "p")
-async def cp(x: C): await prof(x.from_user.id, x.message); await x.answer()
-@d.callback_query(F.data == "a")
-async def ca(x: C): await apps(x.from_user.id, x.message); await x.answer()
-@d.callback_query(F.data == "s")
-async def cs(x: C): await supp(x.from_user.id, x.message); await x.answer()
+@dp.message(F.text == "👤 Профиль")
+async def profile_text(m: Message):
+    ensure_user(m.from_user)
+    await show_profile(m, m.from_user.id)
 
-@d.callback_query(F.data.startswith("off:"))
-async def cof(x: C):
-    oid = int(x.data.split(":")[1])
-    t, p, i = q.execute("SELECT title,price,info FROM o WHERE id=?", (oid,)).fetchone()
-    k = IK(inline_keyboard=[[IB(text="📲 Подключить", callback_data=f"go:{oid}")]])
-    await ph(x.message, "o", f"<b>{t}</b>\n💰 {p}\n📝 {i}", k)
-    await x.answer()
+@dp.message(F.text == "💬 Поддержка")
+async def support_text(m: Message):
+    ensure_user(m.from_user)
+    await dp.storage.set_data(bot=bot, chat=m.chat.id, user=m.from_user.id, data={"mode":"support"})
+    await m.answer("💬 Напишите сообщение для поддержки. Не отправляйте секретные коды или данные доступа.")
 
-@d.callback_query(F.data.startswith("go:"))
-async def cg(x: C):
-    d.pen = getattr(d, "pen", {})
-    d.pen[x.from_user.id] = True
-    await x.message.answer("📝 Отправьте данные заявки одним сообщением:")
-    await x.answer()
+@dp.callback_query(F.data == "home")
+async def home_cb(c: CallbackQuery):
+    await send_home(c)
+    await c.answer()
 
-@d.callback_query(F.data == "b")
-async def cb(x: C):
-    d.wm = getattr(d, "wm", {})
-    d.wm[x.from_user.id] = True
-    await x.message.answer("💳 Отправьте TRC20 адрес USDT (T..., 34 символа):")
-    await x.answer()
+@dp.callback_query(F.data == "offers")
+async def offers_cb(c: CallbackQuery):
+    await show_offers(c.message)
+    await c.answer()
 
-@d.callback_query(F.data == "wd")
-async def cw(x: C):
-    uid = x.from_user.id
-    if not q.execute("SELECT address FROM w WHERE user_id=?", (uid,)).fetchone():
-        await x.answer("Сначала привяжите кошелёк!", show_alert=True); return
-    bal = q.execute("SELECT balance FROM u WHERE user_id=?", (uid,)).fetchone()
-    bal = bal[0] if bal else 0
-    if bal <= 0: await x.answer("Нет средств", show_alert=True); return
-    d.dm = getattr(d, "dm", {})
-    d.dm[uid] = True
-    await x.message.answer(f"↗️ Доступно: {bal}$\nОтправьте сумму вывода числом:")
-    await x.answer()
+@dp.callback_query(F.data.startswith("offer:"))
+async def choose_offer(c: CallbackQuery):
+    try:
+        offer_id = int(c.data.split(":")[1])
+    except ValueError:
+        await c.answer("Некорректное предложение", show_alert=True)
+        return
+    offer = db.execute("SELECT * FROM offers WHERE id=? AND active=1", (offer_id,)).fetchone()
+    if not offer:
+        await c.answer("Предложение уже недоступно", show_alert=True)
+        return
+    await dp.storage.set_data(bot=bot, chat=c.message.chat.id, user=c.from_user.id,
+                              data={"mode":"application_details","offer_id":offer_id})
+    await c.message.answer(
+        f"Вы выбрали: <b>{html.escape(offer['title'])}</b>\n"
+        f"Вознаграждение после проверки: <b>{money(offer['reward_cents'])}</b>\n\n"
+        "Опишите только безопасные сведения: оператор, страна и подтверждение, "
+        "что оператор разрешает передачу eSIM. Не присылайте QR, activation code, "
+        "SMS/OTP, пароли, данные банков или доступ в кабинет.",
+        parse_mode="HTML"
+    )
+    await c.answer()
 
-@d.callback_query(F.data.startswith("ok:"))
-async def cok(x: C):
-    i = int(x.data.split(":")[1])
-    q.execute("UPDATE a SET status='approved' WHERE id=?", (i,))
-    r = q.execute("SELECT user_id FROM a WHERE id=?", (i,)).fetchone()
-    cn.commit()
-    if r:
-        try: await b.send_message(r[0], f"✅ Заявка #{i} одобрена!", parse_mode="HTML")
-        except: pass
-    await x.message.edit_reply_markup(reply_markup=None); await x.answer("✅")
+@dp.callback_query(F.data == "myapps")
+async def apps_cb(c: CallbackQuery):
+    await show_apps(c.message, c.from_user.id)
+    await c.answer()
 
-@d.callback_query(F.data.startswith("no:"))
-async def cno(x: C):
-    i = int(x.data.split(":")[1])
-    q.execute("UPDATE a SET status='rejected' WHERE id=?", (i,))
-    r = q.execute("SELECT user_id FROM a WHERE id=?", (i,)).fetchone()
-    cn.commit()
-    if r:
-        try: await b.send_message(r[0], f"❌ Заявка #{i} отклонена.", parse_mode="HTML")
-        except: pass
-    await x.message.edit_reply_markup(reply_markup=None); await x.answer("❌")
+@dp.callback_query(F.data == "profile")
+async def profile_cb(c: CallbackQuery):
+    await show_profile(c.message, c.from_user.id)
+    await c.answer()
 
-@d.callback_query(F.data.startswith("wok:"))
-async def cwok(x: C):
-    i = int(x.data.split(":")[1])
-    r = q.execute("SELECT user_id,amount FROM wd WHERE id=?", (i,)).fetchone()
-    if r:
-        q.execute("UPDATE wd SET status='paid' WHERE id=?", (i,)); cn.commit()
-        try: await b.send_message(r[0], f"✅ Вывод #{i} на {r[1]}$ одобрен!", parse_mode="HTML")
-        except: pass
-    await x.message.edit_reply_markup(reply_markup=None); await x.answer("✅")
+@dp.callback_query(F.data == "history")
+async def history_cb(c: CallbackQuery):
+    rows = db.execute("SELECT amount_cents,note,created_at FROM ledger WHERE user_id=? ORDER BY id DESC LIMIT 20",
+                      (c.from_user.id,)).fetchall()
+    if not rows:
+        await c.message.answer("📜 История пока пуста.")
+    else:
+        lines = ["📜 <b>История начислений</b>"]
+        for r in rows:
+            lines.append(f"{html.escape(r['created_at'])} · {money(r['amount_cents'])} · {html.escape(r['note'])}")
+        await c.message.answer("\n".join(lines), parse_mode="HTML")
+    await c.answer()
 
-@d.callback_query(F.data.startswith("wno:"))
-async def cwno(x: C):
-    i = int(x.data.split(":")[1])
-    r = q.execute("SELECT user_id,amount FROM wd WHERE id=?", (i,)).fetchone()
-    if r:
-        q.execute("UPDATE wd SET status='rejected' WHERE id=?", (i,))
-        q.execute("UPDATE u SET balance=balance+? WHERE user_id=?", (r[1], r[0])); cn.commit()
-        try: await b.send_message(r[0], f"❌ Вывод #{i} отклонён. {r[1]}$ возвращены.", parse_mode="HTML")
-        except: pass
-    await x.message.edit_reply_markup(reply_markup=None); await x.answer("❌")
+@dp.callback_query(F.data == "payout")
+async def payout_start(c: CallbackQuery):
+    balance = user_balance(c.from_user.id)
+    if balance <= 0:
+        await c.answer("Пока нет доступного баланса", show_alert=True)
+        return
+    with db:
+        # Keep funds reserved by subtracting them immediately; rejected requests are refunded.
+        db.execute("UPDATE users SET balance_cents=balance_cents-? WHERE user_id=?",
+                   (balance, c.from_user.id))
+        cur = db.execute("INSERT INTO payouts(user_id,amount_cents,created_at) VALUES(?,?,?)",
+                         (c.from_user.id, balance, now()))
+        payout_id = cur.lastrowid
+        db.execute("INSERT INTO ledger(user_id,amount_cents,note,created_at) VALUES(?,?,?,?)",
+                   (c.from_user.id, -balance, f"Резерв выплаты #{payout_id}", now()))
+    await c.message.answer(
+        f"✅ Запрос на выплату #{payout_id} создан на сумму {money(balance)}.\n"
+        "Администратор свяжется с вами для согласования законного способа выплаты. "
+        "Не отправляйте платёжные пароли или коды."
+    )
+    await bot.send_message(ADMIN_ID,
+        f"💸 <b>Новый запрос выплаты #{payout_id}</b>\n"
+        f"Пользователь: <code>{c.from_user.id}</code>\nСумма: {money(balance)}",
+        reply_markup=kb([[("✅ Выплачено",f"payok:{payout_id}"),("↩️ Вернуть",f"payno:{payout_id}")]]),
+        parse_mode="HTML")
+    await c.answer()
 
-@d.callback_query(F.data.startswith("r:"))
-async def cr(x: C):
-    u = int(x.data.split(":")[1])
-    d.rt = getattr(d, "rt", {}); d.rt[A] = u
-    await x.message.answer(f"✏️ Напишите ответ пользователю {u}:")
-    await x.answer()
+# ================= ADMIN CALLBACKS =================
+@dp.callback_query(F.data.startswith("adm_"))
+async def admin_sections(c: CallbackQuery):
+    if not is_admin(c.from_user.id):
+        await c.answer("Нет доступа", show_alert=True)
+        return
+    action = c.data
+    if action == "adm_apps":
+        rows = db.execute(
+            "SELECT a.id,a.user_id,a.details,a.reward_cents,o.title FROM applications a "
+            "JOIN offers o ON o.id=a.offer_id WHERE a.status='new' ORDER BY a.id LIMIT 20"
+        ).fetchall()
+        if not rows:
+            await c.message.answer("Новых заявок нет.")
+        for r in rows:
+            await c.message.answer(
+                f"📥 <b>Заявка #{r['id']}</b>\nПользователь: <code>{r['user_id']}</code>\n"
+                f"Предложение: {html.escape(r['title'])}\nСумма: {money(r['reward_cents'])}\n"
+                f"Описание: {html.escape(r['details'][:1000])}",
+                reply_markup=kb([[("✅ Одобрить",f"appok:{r['id']}"),("❌ Отклонить",f"appno:{r['id']}")]]),
+                parse_mode="HTML")
+    elif action == "adm_payouts":
+        rows = db.execute("SELECT id,user_id,amount_cents FROM payouts WHERE status='new' ORDER BY id LIMIT 20").fetchall()
+        if not rows:
+            await c.message.answer("Новых запросов на выплату нет.")
+        for r in rows:
+            await c.message.answer(
+                f"💸 Выплата #{r['id']} · пользователь <code>{r['user_id']}</code> · {money(r['amount_cents'])}",
+                reply_markup=kb([[("✅ Выплачено",f"payok:{r['id']}"),("↩️ Вернуть",f"payno:{r['id']}")]]),
+                parse_mode="HTML")
+    elif action == "adm_offers":
+        rows = db.execute("SELECT id,category,title,reward_cents,active FROM offers ORDER BY id DESC LIMIT 30").fetchall()
+        text = ["📦 <b>Предложения</b>"]
+        for r in rows:
+            text.append(f"#{r['id']} · {html.escape(r['category'])} · {html.escape(r['title'])} · {money(r['reward_cents'])} · {'вкл' if r['active'] else 'выкл'}")
+        text.append("\nДобавить: /add_offer Категория | Название | ЦенаUSD | Холд | Описание")
+        text.append("Выключить: /disable_offer ID")
+        await c.message.answer("\n".join(text), parse_mode="HTML")
+    elif action == "adm_stats":
+        users = db.execute("SELECT COUNT(*) n FROM users").fetchone()["n"]
+        apps = db.execute("SELECT COUNT(*) n FROM applications").fetchone()["n"]
+        pending = db.execute("SELECT COUNT(*) n FROM applications WHERE status='new'").fetchone()["n"]
+        paid = db.execute("SELECT COUNT(*) n FROM payouts WHERE status='paid'").fetchone()["n"]
+        total = db.execute("SELECT COALESCE(SUM(balance_cents),0) n FROM users").fetchone()["n"]
+        await c.message.answer(
+            f"📊 <b>Статистика</b>\nПользователей: {users}\nЗаявок: {apps}\nНа проверке: {pending}\n"
+            f"Выплат завершено: {paid}\nБаланс пользователей: {money(total)}", parse_mode="HTML")
+    elif action == "adm_users":
+        rows = db.execute("SELECT user_id,full_name,balance_cents FROM users ORDER BY created_at DESC LIMIT 30").fetchall()
+        lines = ["👥 <b>Последние пользователи</b>"]
+        for r in rows:
+            lines.append(f"<code>{r['user_id']}</code> · {html.escape(r['full_name'])} · {money(r['balance_cents'])}")
+        await c.message.answer("\n".join(lines), parse_mode="HTML")
+    elif action == "adm_export":
+        rows = db.execute("SELECT user_id,full_name,username,balance_cents,created_at FROM users").fetchall()
+        import csv, io
+        out = io.StringIO()
+        writer = csv.writer(out)
+        writer.writerow(["user_id","full_name","username","balance_usd","created_at"])
+        for r in rows:
+            writer.writerow([r["user_id"],r["full_name"],r["username"],r["balance_cents"]/100,r["created_at"]])
+        file = BufferedInputFile(out.getvalue().encode("utf-8-sig"), filename="milkis_users.csv")
+        await c.message.answer_document(file, caption="Экспорт пользователей")
+    await c.answer()
 
-@d.message(Command("add_balance"))
-async def ab(m: M):
-    if m.from_user.id != A: return
-    p = m.text.split(maxsplit=2)
-    if len(p) < 3: await m.answer("/add_balance id сумма"); return
-    try: u = int(p[1]); s = int(p[2])
-    except: await m.answer("Нужны числа"); return
-    q.execute("INSERT OR IGNORE INTO u(user_id) VALUES(?)", (u,))
-    q.execute("UPDATE u SET balance=balance+? WHERE user_id=?", (s, u)); cn.commit()
-    await m.answer(f"✅ Начислено {s}$ → {u}")
-    try: await b.send_message(u, f"💰 Вам начислено {s}$", parse_mode="HTML")
-    except: pass
+@dp.callback_query(F.data.startswith("appok:"))
+async def approve_app(c: CallbackQuery):
+    if not is_admin(c.from_user.id):
+        await c.answer("Нет доступа", show_alert=True); return
+    app_id = int(c.data.split(":")[1])
+    with db:
+        row = db.execute("SELECT user_id,reward_cents,status FROM applications WHERE id=?", (app_id,)).fetchone()
+        if not row or row["status"] != "new":
+            await c.answer("Заявка уже обработана", show_alert=True); return
+        db.execute("UPDATE applications SET status='approved',reviewed_at=? WHERE id=?", (now(),app_id))
+        db.execute("UPDATE users SET balance_cents=balance_cents+? WHERE user_id=?", (row["reward_cents"],row["user_id"]))
+        db.execute("INSERT INTO ledger(user_id,amount_cents,note,created_at) VALUES(?,?,?,?)",
+                   (row["user_id"],row["reward_cents"],f"Заявка #{app_id} одобрена",now()))
+    await bot.send_message(row["user_id"], f"✅ Заявка #{app_id} одобрена. Начислено {money(row['reward_cents'])}.")
+    await c.message.edit_reply_markup(reply_markup=None)
+    await c.answer("Одобрено")
 
-@d.message(Command("stats"))
-async def sts(m: M):
-    if m.from_user.id != A: return
-    reg(m)
-    u = q.execute("SELECT COUNT(*) FROM u").fetchone()[0]
-    a = q.execute("SELECT COUNT(*) FROM a").fetchone()[0]
-    w = q.execute("SELECT COUNT(*) FROM wd").fetchone()[0]
-    bl = q.execute("SELECT COALESCE(SUM(balance),0) FROM u").fetchone()[0]
-    await m.answer(f"📊 <b>Статистика приемки Милкиса</b>\n\n👥 Пользователей: {u}\n📋 Заявок: {a}\n💸 Выводов: {w}\n💰 Баланс: {bl}$", parse_mode="HTML")
+@dp.callback_query(F.data.startswith("appno:"))
+async def reject_app(c: CallbackQuery):
+    if not is_admin(c.from_user.id):
+        await c.answer("Нет доступа", show_alert=True); return
+    app_id = int(c.data.split(":")[1])
+    with db:
+        row = db.execute("SELECT user_id,status FROM applications WHERE id=?", (app_id,)).fetchone()
+        if not row or row["status"] != "new":
+            await c.answer("Заявка уже обработана", show_alert=True); return
+        db.execute("UPDATE applications SET status='rejected',reviewed_at=? WHERE id=?", (now(),app_id))
+    await bot.send_message(row["user_id"], f"❌ Заявка #{app_id} отклонена.")
+    await c.message.edit_reply_markup(reply_markup=None)
+    await c.answer("Отклонено")
 
-@d.message(Command("orders"))
-async def ors(m: M):
-    if m.from_user.id != A: return
-    r = q.execute("SELECT id,data,status FROM a ORDER BY id DESC LIMIT 15").fetchall()
-    await m.answer("\n".join(f"#{i} {s} {x[:40]}" for i, x, s in r) or "Заявок нет")
+@dp.callback_query(F.data.startswith("payok:"))
+async def payout_paid(c: CallbackQuery):
+    if not is_admin(c.from_user.id):
+        await c.answer("Нет доступа", show_alert=True); return
+    payout_id = int(c.data.split(":")[1])
+    with db:
+        row = db.execute("SELECT user_id,amount_cents,status FROM payouts WHERE id=?", (payout_id,)).fetchone()
+        if not row or row["status"] != "new":
+            await c.answer("Запрос уже обработан", show_alert=True); return
+        db.execute("UPDATE payouts SET status='paid',reviewed_at=? WHERE id=?", (now(),payout_id))
+    await bot.send_message(row["user_id"], f"✅ Выплата #{payout_id} на {money(row['amount_cents'])} отмечена администратором как выполненная.")
+    await c.message.edit_reply_markup(reply_markup=None)
+    await c.answer("Готово")
 
-@d.message(Command("users"))
-async def us(m: M):
-    if m.from_user.id != A: return
-    r = q.execute("SELECT user_id,name,balance FROM u ORDER BY user_id DESC LIMIT 20").fetchall()
-    await m.answer("\n".join(f"{i} {n} {bl}$" for i, n, bl in r) or "Пусто")
+@dp.callback_query(F.data.startswith("payno:"))
+async def payout_refund(c: CallbackQuery):
+    if not is_admin(c.from_user.id):
+        await c.answer("Нет доступа", show_alert=True); return
+    payout_id = int(c.data.split(":")[1])
+    with db:
+        row = db.execute("SELECT user_id,amount_cents,status FROM payouts WHERE id=?", (payout_id,)).fetchone()
+        if not row or row["status"] != "new":
+            await c.answer("Запрос уже обработан", show_alert=True); return
+        db.execute("UPDATE payouts SET status='rejected',reviewed_at=? WHERE id=?", (now(),payout_id))
+        db.execute("UPDATE users SET balance_cents=balance_cents+? WHERE user_id=?", (row["amount_cents"],row["user_id"]))
+        db.execute("INSERT INTO ledger(user_id,amount_cents,note,created_at) VALUES(?,?,?,?)",
+                   (row["user_id"],row["amount_cents"],f"Возврат выплаты #{payout_id}",now()))
+    await bot.send_message(row["user_id"], f"↩️ Запрос выплаты #{payout_id} отклонён. Средства возвращены на баланс.")
+    await c.message.edit_reply_markup(reply_markup=None)
+    await c.answer("Возвращено")
 
-@d.message(Command("add_offer"))
-async def aof(m: M):
-    if m.from_user.id != A: return
-    p = m.text.split(maxsplit=1)
-    if len(p) < 2 or "|" not in p[1]: await m.answer("/add_offer Название | Цена | Инфо"); return
-    f = [x.strip() for x in p[1].split("|")]
-    q.execute("INSERT INTO o(title,price,info) VALUES(?,?,?)", (f[0], f[1] if len(f)>1 else "0$", f[2] if len(f)>2 else "")); cn.commit()
-    await m.answer("✅ Оффер добавлен")
+# ================= ADMIN COMMANDS =================
+@dp.message(Command("add_offer"))
+async def add_offer(m: Message):
+    if not is_admin(m.from_user.id): return
+    parts = m.text.split(maxsplit=1)
+    if len(parts) < 2:
+        await m.answer("Формат: /add_offer Категория | Название | ЦенаUSD | Холд | Описание")
+        return
+    fields = [x.strip() for x in parts[1].split("|")]
+    if len(fields) < 3:
+        await m.answer("Нужно минимум 3 поля: категория | название | цена USD")
+        return
+    try:
+        reward = cents_from_text(fields[2])
+        if reward <= 0: raise ValueError
+    except ValueError:
+        await m.answer("Цена должна быть положительным числом, например 25 или 12.50.")
+        return
+    category, title = fields[0], fields[1]
+    hold = fields[3] if len(fields)>3 else "После проверки"
+    desc = fields[4] if len(fields)>4 else ""
+    with db:
+        db.execute("INSERT INTO offers(category,title,reward_cents,hold_text,description) VALUES(?,?,?,?,?)",
+                   (category,title,reward,hold,desc))
+    await m.answer(f"✅ Предложение «{html.escape(title)}» добавлено.", parse_mode="HTML")
 
-@d.message(Command("export"))
-async def exp(m: M):
-    if m.from_user.id != A: return
-    out = io.StringIO(); w = csv.writer(out)
-    q.execute("SELECT user_id,name,username,balance FROM u")
-    w.writerow(["USERS"]); w.writerow(["id","name","username","balance"])
-    for r in q.fetchall(): w.writerow(r)
-    q.execute("SELECT id,user_id,data,status,created FROM a")
-    w.writerow([]); w.writerow(["APPS"])
-    for r in q.fetchall(): w.writerow(r)
-    q.execute("SELECT id,user_id,amount,address,status,created FROM wd")
-    w.writerow([]); w.writerow(["WITHDRAWALS"])
-    for r in q.fetchall(): w.writerow(r)
-    out.seek(0)
-    await m.answer_document(BF(out.getvalue().encode(), filename="bot_export.csv"), caption="📦 База")
+@dp.message(Command("disable_offer"))
+async def disable_offer(m: Message):
+    if not is_admin(m.from_user.id): return
+    try: offer_id = int(m.text.split(maxsplit=1)[1])
+    except (IndexError, ValueError):
+        await m.answer("Формат: /disable_offer ID"); return
+    with db: db.execute("UPDATE offers SET active=0 WHERE id=?", (offer_id,))
+    await m.answer("Готово.")
 
-@d.message(Command("broadcast_photo"))
-async def bcp(m: M):
-    if m.from_user.id != A: return
-    d.bc = True
-    await m.answer("🖼 Пришлите фото с подписью для рассылки всем:")
+@dp.message(Command("credit"))
+async def admin_credit(m: Message):
+    if not is_admin(m.from_user.id): return
+    parts = m.text.split(maxsplit=3)
+    if len(parts) < 3:
+        await m.answer("Формат: /credit USER_ID СУММА комментарий"); return
+    try:
+        uid = int(parts[1]); amount = cents_from_text(parts[2])
+        if amount <= 0: raise ValueError
+    except ValueError:
+        await m.answer("Проверь ID и положительную сумму."); return
+    note = parts[3] if len(parts)>3 else "Корректировка администратором"
+    with db:
+        db.execute("INSERT OR IGNORE INTO users(user_id,created_at) VALUES(?,?)", (uid,now()))
+    credit(uid, amount, note)
+    await m.answer(f"Начислено {money(amount)} пользователю {uid}.")
+    try: await bot.send_message(uid, f"💰 Начислено {money(amount)}.\n{html.escape(note)}", parse_mode="HTML")
+    except Exception: pass
 
-@d.message(Command("setphoto"))
-async def sp(m: M):
-    if m.from_user.id != A: return
-    p = m.text.split(maxsplit=2)
-    if len(p) < 3: await m.answer("Формат: /setphoto key URL\nКлючи: " + ", ".join(D.keys())); return
-    if p[1] not in D: await m.answer("Ключи: " + ", ".join(D.keys())); return
-    q.execute("INSERT OR REPLACE INTO s(k,v) VALUES(?,?)", (p[1], p[2])); cn.commit()
-    await m.answer(f"✅ Картинка «{p[1]}» обновлена")
+@dp.message(Command("stats"))
+async def stats_command(m: Message):
+    if not is_admin(m.from_user.id): return
+    users = db.execute("SELECT COUNT(*) n FROM users").fetchone()["n"]
+    apps = db.execute("SELECT COUNT(*) n FROM applications").fetchone()["n"]
+    pending = db.execute("SELECT COUNT(*) n FROM applications WHERE status='new'").fetchone()["n"]
+    await m.answer(f"Пользователей: {users}\nЗаявок: {apps}\nНовых заявок: {pending}")
 
-@d.message(F.photo | F.text)
-async def am(m: M):
-    reg(m)
-    if (m.text or "").startswith("/"): return
-    uid = m.from_user.id
-    t = m.text or m.caption or ""
+# ================= MESSAGE ROUTER FOR FORM INPUT =================
+@dp.message(F.photo | F.text)
+async def receive_user_input(m: Message):
+    if m.text and m.text.startswith("/"):
+        return
+    ensure_user(m.from_user)
+    data = await dp.storage.get_data(bot=bot, chat=m.chat.id, user=m.from_user.id)
+    mode = data.get("mode")
+    text = (m.text or m.caption or "").strip()
 
-    if uid == A and getattr(d, "bc", False):
-        d.bc = False
-        pid = m.photo[-1].file_id if m.photo else ""
-        if not pid: await m.answer("❌ Нужно фото"); return
-        cap = m.caption or ""
-        q.execute("SELECT user_id FROM u"); us = [r[0] for r in q.fetchall()]
-        ok = fail = 0
-        for u in us:
-            try: await b.send_photo(u, pid, caption=cap, parse_mode="HTML"); ok += 1; await asyncio.sleep(0.05)
-            except: fail += 1
-        await m.answer(f"✅ Доставлено: {ok}, ошибок: {fail}")
+    if mode == "admin_reply" and is_admin(m.from_user.id):
+        target = data.get("target")
+        await dp.storage.set_data(bot=bot, chat=m.chat.id, user=m.from_user.id, data={})
+        try:
+            await bot.send_message(target, f"💬 <b>Ответ поддержки:</b>\\n{html.escape(text)}", parse_mode="HTML")
+            await m.answer("✅ Ответ отправлен.")
+        except Exception:
+            await m.answer("Не удалось отправить ответ.")
         return
 
-    rt = getattr(d, "rt", {})
-    if uid == A and uid in rt:
-        tg = rt.pop(uid)
-        try: await b.send_message(tg, f"💬 <b>Ответ поддержки:</b>\n{t}", parse_mode="HTML"); await m.answer("✅ Отправлено")
-        except Exception as e: await m.answer(f"❌ {e}")
+    if mode == "application_details":
+        offer_id = data.get("offer_id")
+        offer = db.execute("SELECT id,reward_cents FROM offers WHERE id=? AND active=1", (offer_id,)).fetchone()
+        if not offer:
+            await dp.storage.set_data(bot=bot, chat=m.chat.id, user=m.from_user.id, data={})
+            await m.answer("Это предложение больше недоступно.")
+            return
+        if not text or len(text) < 10:
+            await m.answer("Добавьте короткое описание (не менее 10 символов). Не отправляйте секретные данные.")
+            return
+        proof_id = m.photo[-1].file_id if m.photo else ""
+        with db:
+            cur = db.execute(
+                "INSERT INTO applications(user_id,offer_id,details,proof_file_id,reward_cents,created_at) VALUES(?,?,?,?,?,?)",
+                (m.from_user.id, offer_id, text, proof_id, offer["reward_cents"], now())
+            )
+            app_id = cur.lastrowid
+        await dp.storage.set_data(bot=bot, chat=m.chat.id, user=m.from_user.id, data={})
+        await m.answer(f"✅ Заявка #{app_id} отправлена на проверку.")
+        admin_text = (
+            f"📥 <b>Новая заявка #{app_id}</b>\nПользователь: <code>{m.from_user.id}</code>\n"
+            f"Предложение ID: {offer_id}\nСумма: {money(offer['reward_cents'])}\n"
+            f"Описание: {html.escape(text[:2500])}"
+        )
+        markup = kb([[("✅ Одобрить",f"appok:{app_id}"),("❌ Отклонить",f"appno:{app_id}")]])
+        try:
+            if proof_id:
+                await bot.send_photo(ADMIN_ID, proof_id, caption=admin_text, reply_markup=markup, parse_mode="HTML")
+            else:
+                await bot.send_message(ADMIN_ID, admin_text, reply_markup=markup, parse_mode="HTML")
+        except Exception:
+            log.exception("Failed to notify admin")
         return
 
-    if getattr(d, "wm", {}).get(uid):
-        d.wm.pop(uid, None)
-        if len(t) == 34 and t.startswith("T"):
-            q.execute("INSERT OR REPLACE INTO w(user_id,address) VALUES(?,?)", (uid, t)); cn.commit()
-            await m.answer(f"✅ Кошелёк привязан:\n<code>{t}</code>", parse_mode="HTML")
-        else: await m.answer("❌ Неверный адрес (нужно T..., 34 символа)")
+    if mode == "support":
+        if not text:
+            await m.answer("Напишите текстовый вопрос.")
+            return
+        with db:
+            db.execute("INSERT INTO support_messages(user_id,message,created_at) VALUES(?,?,?)",
+                       (m.from_user.id,text,now()))
+        await dp.storage.set_data(bot=bot, chat=m.chat.id, user=m.from_user.id, data={})
+        await m.answer("✅ Сообщение передано поддержке.")
+        await bot.send_message(ADMIN_ID,
+            f"💬 <b>Поддержка</b>\nОт: <code>{m.from_user.id}</code>\n{html.escape(text[:3000])}",
+            reply_markup=kb([[("Ответить пользователю",f"supportreply:{m.from_user.id}")]]),
+            parse_mode="HTML")
         return
 
-    if getattr(d, "dm", {}).get(uid):
-        d.dm.pop(uid, None)
-        try: amt = int(t)
-        except: await m.answer("❌ Введите число"); return
-        bal = q.execute("SELECT balance FROM u WHERE user_id=?", (uid,)).fetchone()
-        bal = bal[0] if bal else 0
-        if amt <= 0 or amt > bal: await m.answer(f"❌ Недостаточно. Доступно: {bal}$"); return
-        w = q.execute("SELECT address FROM w WHERE user_id=?", (uid,)).fetchone()[0]
-        q.execute("INSERT INTO wd(user_id,amount,address,created) VALUES(?,?,?,?)", (uid, amt, w, nw()))
-        wid = q.lastrowid
-        q.execute("UPDATE u SET balance=balance-? WHERE user_id=?", (amt, uid)); cn.commit()
-        await m.answer(f"✅ Заявка на вывод #{wid} создана!")
-        await b.send_message(A, f"💸 <b>Вывод #{wid}</b>\nID: {uid}\nСумма: {amt}$\nКошелёк: <code>{w}</code>", reply_markup=wkb(wid), parse_mode="HTML")
-        return
+@dp.callback_query(F.data.startswith("supportreply:"))
+async def support_reply_start(c: CallbackQuery):
+    if not is_admin(c.from_user.id):
+        await c.answer("Нет доступа", show_alert=True); return
+    uid = int(c.data.split(":")[1])
+    await dp.storage.set_data(bot=bot, chat=c.message.chat.id, user=c.from_user.id,
+                              data={"mode":"admin_reply","target":uid})
+    await c.message.answer(f"Напишите ответ пользователю {uid}.")
+    await c.answer()
 
-    if uid != A and getattr(d, "sup", {}).get(uid):
-        d.sup.pop(uid, None)
-        await m.answer("✅ Отправлено в поддержку")
-        await b.send_message(A, f"💬 <b>Поддержка</b>\n{m.from_user.full_name} (ID {uid}):\n{t}", reply_markup=skb(uid), parse_mode="HTML")
-        return
+async def main():
+    log.info("Starting Приемка Милкиса")
+    await dp.start_polling(bot)
 
-    pen = getattr(d, "pen", {})
-    if not pen.get(uid): return
-    pen.pop(uid, None)
-    p = m.photo[-1].file_id if m.photo else ""
-    q.execute("INSERT INTO a(user_id,data,created,photo) VALUES(?,?,?,?)", (uid, t, nw(), p))
-    aid = q.lastrowid; cn.commit()
-    await m.answer(f"✅ Заявка #{aid} принята!")
-    if p: await b.send_photo(A, p, caption=f"🔔 Заявка #{aid}\n{m.from_user.full_name} (ID {uid})\n📝 {t}", reply_markup=okb(aid), parse_mode="HTML")
-    else: await b.send_message(A, f"🔔 Заявка #{aid}\n{m.from_user.full_name} (ID {uid})\n📝 {t}", reply_markup=okb(aid), parse_mode="HTML")
-
-app = Flask(__name__)
-
-@app.route("/")
-def hl(): return "ok"
-
-def rf(): app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
-
-async def mn():
-    print("Бот запущен...")
-    threading.Thread(target=rf, daemon=True).start()
-    await d.start_polling(b)
-
-if __name__ == "__main__": asyncio.run(mn())
+if __name__ == "__main__":
+    asyncio.run(main())
