@@ -10,6 +10,7 @@ from aiogram.types import (
     BufferedInputFile,
 )
 import config as cfg
+
 bot = Bot(token=cfg.BOT_TOKEN)
 dp = Dispatcher()
 cur = cfg.cur
@@ -18,8 +19,6 @@ ADMIN_ID = cfg.ADMIN_ID
 now = cfg.now
 get_user = cfg.get_user
 get_wallet = cfg.get_wallet
-
-
 async def send_photo_safe(message, url, caption, reply_markup=None):
     if url:
         try:
@@ -87,9 +86,7 @@ def offer_kb(oid):
             InlineKeyboardButton(text="🏠 Главная", callback_data="home"),
         ],
     ])
-
-
-def profile_kb(uid):
+    def profile_kb(uid):
     cur.execute("SELECT hidden FROM users WHERE user_id=?", (uid,))
     row = cur.fetchone()
     hidden = row[0] if row else 0
@@ -187,7 +184,9 @@ async def btn_profile(m: Message):
         f"👤 <b>Профиль</b>\n\nДоступно <b>{shown}</b>\nЗдесь появятся начисления",
         profile_kb(uid),
     )
-  @dp.message(F.text == "💬 Поддержка")
+
+
+@dp.message(F.text == "💬 Поддержка")
 async def btn_support(m: Message):
     if not hasattr(dp, "support_mode"):
         dp.support_mode = {}
@@ -196,9 +195,7 @@ async def btn_support(m: Message):
         m, cfg.IMG["support"],
         "💬 <b>Поддержка</b>\n\nНапишите ваш вопрос одним сообщением — админ ответит.",
     )
-
-
-@dp.callback_query(F.data == "home")
+    @dp.callback_query(F.data == "home")
 async def cb_home(cb: CallbackQuery):
     await send_photo_safe(cb.message, cfg.IMG["home"], "🏠 <b>Главная</b>\n\nВыберите действие ниже 👇", main_kb())
     await cb.answer()
@@ -338,7 +335,7 @@ async def cb_withdraw(cb: CallbackQuery):
         f"↗️ <b>Вывод на TRC20</b>\n\nДоступно: <b>{bal}$</b>\nКошелёк: <code>{wallet}</code>\n\nОтправьте сумму для вывода (число):",
     )
     await cb.answer()
-  @dp.callback_query(F.data == "history")
+    @dp.callback_query(F.data == "history")
 async def cb_history(cb: CallbackQuery):
     cur.execute(
         "SELECT amount, comment, created FROM history WHERE user_id=? ORDER BY id DESC",
@@ -487,7 +484,7 @@ async def cb_w_reject(cb: CallbackQuery):
         pass
     await cb.message.edit_reply_markup(reply_markup=None)
     await cb.answer("Отклонено ❌")
-  @dp.message(Command("orders"))
+    @dp.message(Command("orders"))
 async def cmd_orders(m: Message):
     if m.from_user.id != ADMIN_ID:
         return
@@ -621,7 +618,9 @@ async def cmd_stats(m: Message):
         f"💰 Общий баланс пользователей: <b>{total_balance}$</b>"
     )
     await m.answer(text, parse_mode="HTML")
-  @dp.message(Command("users"))
+
+
+@dp.message(Command("users"))
 async def cmd_users(m: Message):
     if m.from_user.id != ADMIN_ID:
         return
@@ -689,7 +688,6 @@ async def save_app(m: Message):
     if text.startswith("/"):
         return
 
-    # рассылка фото
     if uid == ADMIN_ID and getattr(dp, "broadcast_photo_mode", {}).get(ADMIN_ID):
         dp.broadcast_photo_mode.pop(ADMIN_ID, None)
         photo_id = m.photo[-1].file_id if m.photo else ""
@@ -710,7 +708,6 @@ async def save_app(m: Message):
         await m.answer(f"✅ Рассылка завершена\nДоставлено: {success}\nНе доставлено: {failed}")
         return
 
-    # привязка кошелька
     if getattr(dp, "wallet_mode", {}).get(uid):
         dp.wallet_mode.pop(uid, None)
         if len(text) == 34 and text.startswith("T"):
@@ -721,7 +718,6 @@ async def save_app(m: Message):
             await m.answer("❌ Неверный адрес. TRC20 должен начинаться с T и быть 34 символа.")
         return
 
-    # вывод
     if getattr(dp, "withdraw_mode", {}).get(uid):
         dp.withdraw_mode.pop(uid, None)
         try:
@@ -754,7 +750,6 @@ async def save_app(m: Message):
             print("admin w error:", e)
         return
 
-    # ответ админа на поддержку
     admin_reply_to = getattr(dp, "admin_reply_to", {})
     if uid == ADMIN_ID and uid in admin_reply_to:
         target = admin_reply_to.pop(uid)
@@ -765,7 +760,6 @@ async def save_app(m: Message):
             await m.answer(f"❌ Не удалось отправить: {e}")
         return
 
-    # пользователь в поддержке
     if uid != ADMIN_ID and getattr(dp, "support_mode", {}).get(uid):
         dp.support_mode.pop(uid, None)
         await m.answer("✅ Сообщение отправлено в поддержку.")
@@ -780,7 +774,6 @@ async def save_app(m: Message):
             print("support send error:", e)
         return
 
-    # обычная заявка
     pending = getattr(dp, "pending", {})
     oid = pending.get(uid)
     photo_id = m.photo[-1].file_id if m.photo else ""
