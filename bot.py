@@ -169,7 +169,7 @@ async def send_photo_safe(message: Message, url: str, caption: str, reply_markup
     await message.answer(caption, reply_markup=reply_markup, parse_mode="HTML")
 
 
-# ===== НИЖНЕЕ МЕНЮ =====
+# ===== МЕНЮ =====
 def bottom_menu():
     return ReplyKeyboardMarkup(
         keyboard=[
@@ -180,7 +180,6 @@ def bottom_menu():
     )
 
 
-# ===== INLINE =====
 def main_kb():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="📲 Подключить", callback_data="offers"),
@@ -254,7 +253,7 @@ def admin_withdraw_kb(wid):
     ])
 
 
-# ===== /start =====
+# ===== START =====
 @dp.message(CommandStart())
 async def start(m: Message):
     get_user(m.from_user.id, m.from_user.username or "", m.from_user.full_name)
@@ -263,7 +262,6 @@ async def start(m: Message):
         "🏠 <b>Главная</b>\n\nДобро пожаловать! Меню снизу 👇",
         bottom_menu()
     )
-    await m.answer("Выберите действие 👇", reply_markup=main_kb())
 
 
 # ===== НИЖНИЕ КНОПКИ =====
@@ -739,3 +737,6 @@ async def cmd_users(m: Message):
     if not rows:
         await m.answer("Пользователей нет.")
         return
+    text = "👥 <b>Последние пользователи</b>\n\n"
+    for uid, name, username, bal in rows:
+        text +=
