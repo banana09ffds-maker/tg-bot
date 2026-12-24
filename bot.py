@@ -59,7 +59,6 @@ CREATE TABLE IF NOT EXISTS history (
 """)
 conn.commit()
 
-# миграции
 for alter in [
     "ALTER TABLE offers ADD COLUMN image_url TEXT DEFAULT ''",
     "ALTER TABLE offers ADD COLUMN category TEXT DEFAULT 'Основное'",
@@ -70,7 +69,7 @@ for alter in [
     except Exception:
         pass
 
-# ===== ТЕМАТИЧЕСКИЕ КАРТИНКИ =====
+# ===== КАРТИНКИ =====
 CATEGORY_IMAGES = {
     "Основное": "https://picsum.photos/seed/cat_main/800/400",
     "Премиум":  "https://picsum.photos/seed/cat_premium/800/400",
@@ -87,7 +86,6 @@ IMG = {
     "faq":     "https://picsum.photos/seed/zaym_faq/800/400",
 }
 
-# демо-офферы, если пусто
 cur.execute("SELECT COUNT(*) FROM offers")
 if cur.fetchone()[0] == 0:
     demo = [
@@ -132,7 +130,18 @@ async def send_photo_safe(message: types.Message, url: str, caption: str, reply_
     await message.answer(caption, reply_markup=reply_markup)
 
 
-# ===== КЛАВИАТУРЫ =====
+# ===== НИЖНЕЕ МЕНЮ =====
+def bottom_menu():
+    kb = types.ReplyKeyboardMarkup(resize_keyboard=True, one_time_keyboard=False)
+    kb.row(
+        types.KeyboardButton("📲 Подключить"),
+        types.KeyboardButton("📋 Заявки"),
+        types.KeyboardButton("👤 Профиль"),
+    )
+    return kb
+
+
+# ===== INLINE-КЛАВИАТУРЫ =====
 def main_kb():
     k = types.InlineKeyboardMarkup()
     k.add(
@@ -206,17 +215,67 @@ def admin_app_kb(app_id):
     return k
 
 
-# ===== ХЭНДЛЕРЫ =====
+# ===== /start =====
 @dp.message_handler(commands=["start"])
 async def start(m: types.Message):
     get_user(m.from_user.id, m.from_user.username or "", m.from_user.full_name)
+    await m.answer(
+        "🏠 <b>Главная</b>\n\nДобро пожаловать! Меню снизу 👇",
+        reply_markup=bottom_menu()
+    )
     await send_photo_safe(
         m, IMG["home"],
-        "🏠 <b>Главная</b>\n\nДобро пожаловать! Выберите действие ниже 👇",
+        "Выберите действие ниже 👇",
         main_kb()
     )
 
 
+# ===== НИЖНИЕ КНОПКИ =====
+@dp.message_handler(lambda m: m.text == "📲 Подключить")
+async def btn_offers(m: types.Message):
+    await send_photo_safe(
+        m, IMG["cats"],
+        "📂 <b>Категории</b>\n\nВыберите категорию:",
+        categories_kb()
+    )
+
+
+@dp.message_handler(lambda m: m.text == "📋 Заявки")
+async def btn_apps(m: types.Message):
+    uid = m.from_user.id
+    cur.execute(
+        "SELECT id, status, data FROM applications WHERE user_id=? ORDER BY id DESC",
+        (uid,)
+    )
+    rows = cur.fetchall()
+    if not rows:
+        text = "📋 <b>Мои заявки</b>\n\nЗаявок ещё нет."
+    else:
+        text = "📋 <b>Мои заявки</b>\n\n"
+        for aid, status, data in rows[:10]:
+            emoji = {"new": "🕓", "approved": "✅", "rejected": "❌"}.get(status, "🕓")
+            text += f"#{aid} {emoji} <i>{status}</i>\n{data[:40]}\n\n"
+    k = types.InlineKeyboardMarkup()
+    k.add(types.InlineKeyboardButton("🏠 Главная", callback_data="home"))
+    await send_photo_safe(m, IMG["apps"], text, k)
+
+
+@dp.message_handler(lambda m: m.text == "👤 Профиль")
+async def btn_profile(m: types.Message):
+    uid = m.from_user.id
+    cur.execute("SELECT balance, hidden FROM users WHERE user_id=?", (uid,))
+    row = cur.fetchone()
+    bal = row[0] if row else 0
+    hidden = row[1] if row else 0
+    shown = "***" if hidden else f"{bal}$"
+    await send_photo_safe(
+        m, IMG["profile"],
+        f"👤 <b>Профиль</b>\n\nДоступно <b>{shown}</b>\nЗдесь появятся начисления",
+        profile_kb(uid)
+    )
+
+
+# ===== INLINE-ХЭНДЛЕРЫ =====
 @dp.callback_query_handler(lambda c: c.data == "home")
 async def cb_home(cb: types.CallbackQuery):
     await cb.message.answer(
@@ -485,8 +544,11 @@ async def cmd_ping(m: types.Message):
     await m.answer("🏓 Понг! Бот работает.")
 
 
-# ===== ОБЩИЙ ХЭНДЛЕР =====
-@dp.message_handler(lambda m: not m.text.startswith("/"))
+# ===== ОБЩИЙ ХЭНДЛЕР (ПОСЛЕДНИМ) =====
+@dp.message_handler(
+    lambda m: not m.text.startswith("/")
+    and m.text not in ["📲 Подключить", "📋 Заявки", "👤 Профиль"]
+)
 async def save_app(m: types.Message):
     uid = m.from_user.id
     pending = getattr(dp, "pending", {})
