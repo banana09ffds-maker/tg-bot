@@ -739,6 +739,3 @@ async def cmd_users(m: Message):
     if not rows:
         await m.answer("Пользователей нет.")
         return
-    text = "👥 <b>Последние пользователи</b>\n\n"
-    for uid, name, username, bal in rows:
-        text
