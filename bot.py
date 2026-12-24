@@ -6,13 +6,19 @@ import time
 import requests
 from datetime import datetime, timedelta
 from flask import Flask
-from aiogram import Bot, Dispatcher, executor, types
+from aiogram import Bot, Dispatcher, F
+from aiogram.filters import CommandStart, Command
+from aiogram.types import (
+    Message, CallbackQuery,
+    InlineKeyboardMarkup, InlineKeyboardButton,
+    ReplyKeyboardMarkup, KeyboardButton,
+)
 
 BOT_TOKEN = "9297937976:AAHijJrbnwZunHLFNH4IB8kNpk3sst9Xkj4"
 ADMIN_ID = 1103932791
 
-bot = Bot(token=BOT_TOKEN, parse_mode=types.ParseMode.HTML)
-dp = Dispatcher(bot)
+bot = Bot(token=BOT_TOKEN)
+dp = Dispatcher()
 
 # ===== БАЗА =====
 conn = sqlite3.connect("bot.db", check_same_thread=False)
@@ -87,7 +93,7 @@ for alter in [
     except Exception:
         pass
 
-# ===== КАРТИНКИ (ТЕМАТИКА: ЗАРАБОТОК, КРИПТА, ДЕНЬГИ) =====
+# ===== КАРТИНКИ =====
 CATEGORY_IMAGES = {
     "Основное": "https://images.unsplash.com/photo-1621761191319-c6fb62004040?w=800&q=80",
     "Премиум":  "https://images.unsplash.com/photo-1639762681485-074b7f938ba0?w=800&q=80",
@@ -96,16 +102,16 @@ CATEGORY_IMAGES = {
 DEFAULT_IMG = "https://images.unsplash.com/photo-1554224154-26032ffc0d07?w=800&q=80"
 
 IMG = {
-    "home":    "https://images.unsplash.com/photo-1554224155-8d04cb21cd6c?w=800&q=80",  # финансы/заработок
-    "cats":    "https://images.unsplash.com/photo-1621761191319-c6fb62004040?w=800&q=80",  # крипта/кошелёк
-    "offers":  "https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?w=800&q=80",  # связь/номер
-    "apps":    "https://images.unsplash.com/photo-1450101499163-c8848c66ca85?w=800&q=80",  # документы/заявки
-    "profile": "https://images.unsplash.com/photo-1639762681485-074b7f938ba0?w=800&q=80",  # крипта/профиль
-    "history": "https://images.unsplash.com/photo-1554224154-26032ffc0d07?w=800&q=80",  # деньги/история
-    "faq":     "https://images.unsplash.com/photo-1516321318423-f06f85e504b3?w=800&q=80",  # вопросы
-    "support": "https://images.unsplash.com/photo-1521737604893-d14cc237f11d?w=800&q=80",  # поддержка
-    "wallet":  "https://images.unsplash.com/photo-1621416894569-0f39ed31d247?w=800&q=80",  # кошелёк
-    "withdraw":"https://images.unsplash.com/photo-1518546305927-5a555bb7020d?w=800&q=80",  # вывод/крипта
+    "home":    "https://images.unsplash.com/photo-1554224155-8d04cb21cd6c?w=800&q=80",
+    "cats":    "https://images.unsplash.com/photo-1621761191319-c6fb62004040?w=800&q=80",
+    "offers":  "https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?w=800&q=80",
+    "apps":    "https://images.unsplash.com/photo-1450101499163-c8848c66ca85?w=800&q=80",
+    "profile": "https://images.unsplash.com/photo-1639762681485-074b7f938ba0?w=800&q=80",
+    "history": "https://images.unsplash.com/photo-1554224154-26032ffc0d07?w=800&q=80",
+    "faq":     "https://images.unsplash.com/photo-1516321318423-f06f85e504b3?w=800&q=80",
+    "support": "https://images.unsplash.com/photo-1521737604893-d14cc237f11d?w=800&q=80",
+    "wallet":  "https://images.unsplash.com/photo-1621416894569-0f39ed31d247?w=800&q=80",
+    "withdraw":"https://images.unsplash.com/photo-1518546305927-5a555bb7020d?w=800&q=80",
 }
 
 cur.execute("SELECT COUNT(*) FROM offers")
@@ -150,7 +156,7 @@ def get_wallet(uid):
     return row[0] if row else ""
 
 
-async def send_photo_safe(message: types.Message, url: str, caption: str, reply_markup=None):
+async def send_photo_safe(message: Message, url: str, caption: str, reply_markup=None):
     if url:
         try:
             await message.answer_photo(url, caption=caption, reply_markup=reply_markup)
@@ -162,62 +168,50 @@ async def send_photo_safe(message: types.Message, url: str, caption: str, reply_
 
 # ===== НИЖНЕЕ МЕНЮ =====
 def bottom_menu():
-    kb = types.ReplyKeyboardMarkup(resize_keyboard=True, one_time_keyboard=False)
-    kb.row(
-        types.KeyboardButton("📲 Подключить"),
-        types.KeyboardButton("📋 Заявки"),
-        types.KeyboardButton("👤 Профиль"),
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text="📲 Подключить"), KeyboardButton(text="📋 Заявки"), KeyboardButton(text="👤 Профиль")],
+            [KeyboardButton(text="💬 Поддержка"), KeyboardButton(text="🏠 Главная")],
+        ],
+        resize_keyboard=True,
     )
-    kb.row(
-        types.KeyboardButton("💬 Поддержка"),
-        types.KeyboardButton("🏠 Главная"),
-    )
-    return kb
 
 
 # ===== INLINE-КЛАВИАТУРЫ =====
 def main_kb():
-    k = types.InlineKeyboardMarkup()
-    k.add(
-        types.InlineKeyboardButton("📲 Подключить", callback_data="offers"),
-        types.InlineKeyboardButton("📋 Заявки", callback_data="apps"),
-    )
-    k.add(types.InlineKeyboardButton("👤 Профиль", callback_data="profile"))
-    k.add(types.InlineKeyboardButton("💬 Поддержка", callback_data="support"))
-    return k
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📲 Подключить", callback_data="offers"),
+         InlineKeyboardButton(text="📋 Заявки", callback_data="apps")],
+        [InlineKeyboardButton(text="👤 Профиль", callback_data="profile")],
+        [InlineKeyboardButton(text="💬 Поддержка", callback_data="support")],
+    ])
 
 
 def categories_kb():
     cur.execute("SELECT DISTINCT category FROM offers")
     cats = [r[0] for r in cur.fetchall()]
-    k = types.InlineKeyboardMarkup()
-    for cat in cats:
-        k.add(types.InlineKeyboardButton(f"📂 {cat}", callback_data=f"cat:{cat}"))
-    k.add(types.InlineKeyboardButton("🏠 Главная", callback_data="home"))
-    return k
+    rows = [[InlineKeyboardButton(text=f"📂 {cat}", callback_data=f"cat:{cat}")] for cat in cats]
+    rows.append([InlineKeyboardButton(text="🏠 Главная", callback_data="home")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def offers_by_cat_kb(cat):
     cur.execute("SELECT id, title FROM offers WHERE category=?", (cat,))
     rows = cur.fetchall()
-    k = types.InlineKeyboardMarkup()
-    for oid, title in rows:
-        k.add(types.InlineKeyboardButton(title, callback_data=f"offer:{oid}"))
-    k.add(
-        types.InlineKeyboardButton("⬅️ Категории", callback_data="offers"),
-        types.InlineKeyboardButton("🏠 Главная", callback_data="home"),
-    )
-    return k
+    kb = [[InlineKeyboardButton(text=title, callback_data=f"offer:{oid}")] for oid, title in rows]
+    kb.append([
+        InlineKeyboardButton(text="⬅️ Категории", callback_data="offers"),
+        InlineKeyboardButton(text="🏠 Главная", callback_data="home"),
+    ])
+    return InlineKeyboardMarkup(inline_keyboard=kb)
 
 
 def offer_kb(oid):
-    k = types.InlineKeyboardMarkup()
-    k.add(types.InlineKeyboardButton("📲 Подключить", callback_data=f"connect:{oid}"))
-    k.add(
-        types.InlineKeyboardButton("⬅️ Назад", callback_data="offers"),
-        types.InlineKeyboardButton("🏠 Главная", callback_data="home"),
-    )
-    return k
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📲 Подключить", callback_data=f"connect:{oid}")],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data="offers"),
+         InlineKeyboardButton(text="🏠 Главная", callback_data="home")],
+    ])
 
 
 def profile_kb(uid):
@@ -225,58 +219,46 @@ def profile_kb(uid):
     row = cur.fetchone()
     hidden = row[0] if row else 0
     wallet = get_wallet(uid)
-    wallet_btn = (
-        f"💳 {wallet[:6]}...{wallet[-4:]}" if wallet else "💳 Привязать кошелёк"
-    )
-    k = types.InlineKeyboardMarkup()
-    k.add(types.InlineKeyboardButton(wallet_btn, callback_data="bind_wallet"))
-    k.add(types.InlineKeyboardButton("↗️ Вывести · TRC20", callback_data="withdraw"))
-    k.add(
-        types.InlineKeyboardButton("📜 История", callback_data="history"),
-        types.InlineKeyboardButton("🔔 Уведомления", callback_data="notify"),
-    )
-    k.add(
-        types.InlineKeyboardButton(
-            "👁 Показать сумму" if hidden else "👁 Скрыть сумму",
-            callback_data="toggle_hide"
-        ),
-        types.InlineKeyboardButton("💬 Вопросы", callback_data="faq"),
-    )
-    k.add(types.InlineKeyboardButton("🏠 Главная", callback_data="home"))
-    return k
+    wallet_btn = f"💳 {wallet[:6]}...{wallet[-4:]}" if wallet else "💳 Привязать кошелёк"
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=wallet_btn, callback_data="bind_wallet")],
+        [InlineKeyboardButton(text="↗️ Вывести · TRC20", callback_data="withdraw")],
+        [InlineKeyboardButton(text="📜 История", callback_data="history"),
+         InlineKeyboardButton(text="🔔 Уведомления", callback_data="notify")],
+        [InlineKeyboardButton(text="👁 Показать сумму" if hidden else "👁 Скрыть сумму", callback_data="toggle_hide"),
+         InlineKeyboardButton(text="💬 Вопросы", callback_data="faq")],
+        [InlineKeyboardButton(text="🏠 Главная", callback_data="home")],
+    ])
 
 
 def admin_app_kb(app_id):
-    k = types.InlineKeyboardMarkup()
-    k.add(
-        types.InlineKeyboardButton("✅ Одобрить", callback_data=f"approve:{app_id}"),
-        types.InlineKeyboardButton("❌ Отклонить", callback_data=f"reject:{app_id}"),
-    )
-    return k
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✅ Одобрить", callback_data=f"approve:{app_id}"),
+         InlineKeyboardButton(text="❌ Отклонить", callback_data=f"reject:{app_id}")],
+    ])
 
 
 def admin_support_kb(user_id):
-    k = types.InlineKeyboardMarkup()
-    k.add(types.InlineKeyboardButton("↩️ Ответить", callback_data=f"reply:{user_id}"))
-    return k
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="↩️ Ответить", callback_data=f"reply:{user_id}")],
+    ])
 
 
 def admin_withdraw_kb(wid):
-    k = types.InlineKeyboardMarkup()
-    k.add(
-        types.InlineKeyboardButton("✅ Выплачено", callback_data=f"w_approve:{wid}"),
-        types.InlineKeyboardButton("❌ Отклонить", callback_data=f"w_reject:{wid}"),
-    )
-    return k
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✅ Выплачено", callback_data=f"w_approve:{wid}"),
+         InlineKeyboardButton(text="❌ Отклонить", callback_data=f"w_reject:{wid}")],
+    ])
 
 
 # ===== /start =====
-@dp.message_handler(commands=["start"])
-async def start(m: types.Message):
+@dp.message(CommandStart())
+async def start(m: Message):
     get_user(m.from_user.id, m.from_user.username or "", m.from_user.full_name)
     await m.answer(
         "🏠 <b>Главная</b>\n\nДобро пожаловать! Меню снизу 👇",
-        reply_markup=bottom_menu()
+        reply_markup=bottom_menu(),
+        parse_mode="HTML"
     )
     await send_photo_safe(
         m, IMG["home"],
@@ -286,30 +268,20 @@ async def start(m: types.Message):
 
 
 # ===== НИЖНИЕ КНОПКИ =====
-@dp.message_handler(lambda m: m.text == "🏠 Главная")
-async def btn_home(m: types.Message):
-    await m.answer(
-        "🏠 <b>Главная</b>\n\nВыберите действие ниже 👇",
-        reply_markup=main_kb()
-    )
+@dp.message(F.text == "🏠 Главная")
+async def btn_home(m: Message):
+    await m.answer("🏠 <b>Главная</b>\n\nВыберите действие ниже 👇", reply_markup=main_kb(), parse_mode="HTML")
 
 
-@dp.message_handler(lambda m: m.text == "📲 Подключить")
-async def btn_offers(m: types.Message):
-    await send_photo_safe(
-        m, IMG["cats"],
-        "📂 <b>Категории</b>\n\nВыберите категорию:",
-        categories_kb()
-    )
+@dp.message(F.text == "📲 Подключить")
+async def btn_offers(m: Message):
+    await send_photo_safe(m, IMG["cats"], "📂 <b>Категории</b>\n\nВыберите категорию:", categories_kb())
 
 
-@dp.message_handler(lambda m: m.text == "📋 Заявки")
-async def btn_apps(m: types.Message):
+@dp.message(F.text == "📋 Заявки")
+async def btn_apps(m: Message):
     uid = m.from_user.id
-    cur.execute(
-        "SELECT id, status, data FROM applications WHERE user_id=? ORDER BY id DESC",
-        (uid,)
-    )
+    cur.execute("SELECT id, status, data FROM applications WHERE user_id=? ORDER BY id DESC", (uid,))
     rows = cur.fetchall()
     if not rows:
         text = "📋 <b>Мои заявки</b>\n\nЗаявок ещё нет."
@@ -318,13 +290,14 @@ async def btn_apps(m: types.Message):
         for aid, status, data in rows[:10]:
             emoji = {"new": "🕓", "approved": "✅", "rejected": "❌"}.get(status, "🕓")
             text += f"#{aid} {emoji} <i>{status}</i>\n{data[:40]}\n\n"
-    k = types.InlineKeyboardMarkup()
-    k.add(types.InlineKeyboardButton("🏠 Главная", callback_data="home"))
+    k = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🏠 Главная", callback_data="home")]
+    ])
     await send_photo_safe(m, IMG["apps"], text, k)
 
 
-@dp.message_handler(lambda m: m.text == "👤 Профиль")
-async def btn_profile(m: types.Message):
+@dp.message(F.text == "👤 Профиль")
+async def btn_profile(m: Message):
     uid = m.from_user.id
     cur.execute("SELECT balance, hidden FROM users WHERE user_id=?", (uid,))
     row = cur.fetchone()
@@ -338,8 +311,8 @@ async def btn_profile(m: types.Message):
     )
 
 
-@dp.message_handler(lambda m: m.text == "💬 Поддержка")
-async def btn_support(m: types.Message):
+@dp.message(F.text == "💬 Поддержка")
+async def btn_support(m: Message):
     if not hasattr(dp, "support_mode"):
         dp.support_mode = {}
     dp.support_mode[m.from_user.id] = True
@@ -349,40 +322,29 @@ async def btn_support(m: types.Message):
     )
 
 
-# ===== INLINE-ХЭНДЛЕРЫ =====
-@dp.callback_query_handler(lambda c: c.data == "home")
-async def cb_home(cb: types.CallbackQuery):
-    await cb.message.answer(
-        "🏠 <b>Главная</b>\n\nВыберите действие ниже 👇",
-        reply_markup=main_kb()
-    )
+# ===== INLINE =====
+@dp.callback_query(F.data == "home")
+async def cb_home(cb: CallbackQuery):
+    await cb.message.answer("🏠 <b>Главная</b>\n\nВыберите действие ниже 👇", reply_markup=main_kb(), parse_mode="HTML")
     await cb.answer()
 
 
-@dp.callback_query_handler(lambda c: c.data == "offers")
-async def cb_offers(cb: types.CallbackQuery):
-    await send_photo_safe(
-        cb.message, IMG["cats"],
-        "📂 <b>Категории</b>\n\nВыберите категорию:",
-        categories_kb()
-    )
+@dp.callback_query(F.data == "offers")
+async def cb_offers(cb: CallbackQuery):
+    await send_photo_safe(cb.message, IMG["cats"], "📂 <b>Категории</b>\n\nВыберите категорию:", categories_kb())
     await cb.answer()
 
 
-@dp.callback_query_handler(lambda c: c.data.startswith("cat:"))
-async def cb_cat(cb: types.CallbackQuery):
+@dp.callback_query(F.data.startswith("cat:"))
+async def cb_cat(cb: CallbackQuery):
     cat = cb.data.split(":", 1)[1]
     img = CATEGORY_IMAGES.get(cat, DEFAULT_IMG)
-    await send_photo_safe(
-        cb.message, img,
-        f"📂 <b>{cat}</b>\n\nВыберите оффер:",
-        offers_by_cat_kb(cat)
-    )
+    await send_photo_safe(cb.message, img, f"📂 <b>{cat}</b>\n\nВыберите оффер:", offers_by_cat_kb(cat))
     await cb.answer()
 
 
-@dp.callback_query_handler(lambda c: c.data.startswith("offer:"))
-async def cb_offer(cb: types.CallbackQuery):
+@dp.callback_query(F.data.startswith("offer:"))
+async def cb_offer(cb: CallbackQuery):
     oid = int(cb.data.split(":")[1])
     cur.execute("SELECT title, price, hold, instruction, image_url FROM offers WHERE id=?", (oid,))
     row = cur.fetchone()
@@ -398,25 +360,20 @@ async def cb_offer(cb: types.CallbackQuery):
     await cb.answer()
 
 
-@dp.callback_query_handler(lambda c: c.data.startswith("connect:"))
-async def cb_connect(cb: types.CallbackQuery):
+@dp.callback_query(F.data.startswith("connect:"))
+async def cb_connect(cb: CallbackQuery):
     oid = int(cb.data.split(":")[1])
     if not hasattr(dp, "pending"):
         dp.pending = {}
     dp.pending[cb.from_user.id] = oid
-    await cb.message.answer(
-        "📝 Отправьте данные заявки одним сообщением (текст или фото с подписью)."
-    )
+    await cb.message.answer("📝 Отправьте данные заявки одним сообщением (текст или фото с подписью).")
     await cb.answer()
 
 
-@dp.callback_query_handler(lambda c: c.data == "apps")
-async def cb_apps(cb: types.CallbackQuery):
+@dp.callback_query(F.data == "apps")
+async def cb_apps(cb: CallbackQuery):
     uid = cb.from_user.id
-    cur.execute(
-        "SELECT id, status, data FROM applications WHERE user_id=? ORDER BY id DESC",
-        (uid,)
-    )
+    cur.execute("SELECT id, status, data FROM applications WHERE user_id=? ORDER BY id DESC", (uid,))
     rows = cur.fetchall()
     if not rows:
         text = "📋 <b>Мои заявки</b>\n\nЗаявок ещё нет."
@@ -425,15 +382,16 @@ async def cb_apps(cb: types.CallbackQuery):
         for aid, status, data in rows[:10]:
             emoji = {"new": "🕓", "approved": "✅", "rejected": "❌"}.get(status, "🕓")
             text += f"#{aid} {emoji} <i>{status}</i>\n{data[:40]}\n\n"
-    k = types.InlineKeyboardMarkup()
-    k.add(types.InlineKeyboardButton("📲 Новая заявка", callback_data="offers"))
-    k.add(types.InlineKeyboardButton("🏠 Главная", callback_data="home"))
+    k = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📲 Новая заявка", callback_data="offers")],
+        [InlineKeyboardButton(text="🏠 Главная", callback_data="home")],
+    ])
     await send_photo_safe(cb.message, IMG["apps"], text, k)
     await cb.answer()
 
 
-@dp.callback_query_handler(lambda c: c.data == "profile")
-async def cb_profile(cb: types.CallbackQuery):
+@dp.callback_query(F.data == "profile")
+async def cb_profile(cb: CallbackQuery):
     uid = cb.from_user.id
     cur.execute("SELECT balance, hidden FROM users WHERE user_id=?", (uid,))
     row = cur.fetchone()
@@ -448,8 +406,8 @@ async def cb_profile(cb: types.CallbackQuery):
     await cb.answer()
 
 
-@dp.callback_query_handler(lambda c: c.data == "toggle_hide")
-async def cb_hide(cb: types.CallbackQuery):
+@dp.callback_query(F.data == "toggle_hide")
+async def cb_hide(cb: CallbackQuery):
     uid = cb.from_user.id
     cur.execute("SELECT hidden FROM users WHERE user_id=?", (uid,))
     row = cur.fetchone()
@@ -460,9 +418,8 @@ async def cb_hide(cb: types.CallbackQuery):
     await cb_profile(cb)
 
 
-# ===== ПРИВЯЗКА КОШЕЛЬКА =====
-@dp.callback_query_handler(lambda c: c.data == "bind_wallet")
-async def cb_bind_wallet(cb: types.CallbackQuery):
+@dp.callback_query(F.data == "bind_wallet")
+async def cb_bind_wallet(cb: CallbackQuery):
     wallet = get_wallet(cb.from_user.id)
     if wallet:
         await cb.answer(f"Кошелёк уже привязан: {wallet[:8]}...{wallet[-6:]}", show_alert=True)
@@ -472,15 +429,13 @@ async def cb_bind_wallet(cb: types.CallbackQuery):
     dp.wallet_mode[cb.from_user.id] = True
     await send_photo_safe(
         cb.message, IMG["wallet"],
-        "💳 <b>Привязка кошелька</b>\n\n"
-        "Отправьте ваш <b>TRC20</b> адрес USDT (начинается на <code>T</code>, 34 символа)."
+        "💳 <b>Привязка кошелька</b>\n\nОтправьте ваш <b>TRC20</b> адрес USDT (начинается на <code>T</code>, 34 символа)."
     )
     await cb.answer()
 
 
-# ===== ВЫВОД =====
-@dp.callback_query_handler(lambda c: c.data == "withdraw")
-async def cb_withdraw(cb: types.CallbackQuery):
+@dp.callback_query(F.data == "withdraw")
+async def cb_withdraw(cb: CallbackQuery):
     uid = cb.from_user.id
     wallet = get_wallet(uid)
     if not wallet:
@@ -497,20 +452,14 @@ async def cb_withdraw(cb: types.CallbackQuery):
     dp.withdraw_mode[uid] = True
     await send_photo_safe(
         cb.message, IMG["withdraw"],
-        f"↗️ <b>Вывод на TRC20</b>\n\n"
-        f"Доступно: <b>{bal}$</b>\n"
-        f"Кошелёк: <code>{wallet}</code>\n\n"
-        f"Отправьте сумму для вывода (число):"
+        f"↗️ <b>Вывод на TRC20</b>\n\nДоступно: <b>{bal}$</b>\nКошелёк: <code>{wallet}</code>\n\nОтправьте сумму для вывода (число):"
     )
     await cb.answer()
 
 
-@dp.callback_query_handler(lambda c: c.data == "history")
-async def cb_history(cb: types.CallbackQuery):
-    cur.execute(
-        "SELECT amount, comment, created FROM history WHERE user_id=? ORDER BY id DESC",
-        (cb.from_user.id,)
-    )
+@dp.callback_query(F.data == "history")
+async def cb_history(cb: CallbackQuery):
+    cur.execute("SELECT amount, comment, created FROM history WHERE user_id=? ORDER BY id DESC", (cb.from_user.id,))
     rows = cur.fetchall()
     text = "📜 <b>История</b>\n\n"
     if not rows:
@@ -522,36 +471,28 @@ async def cb_history(cb: types.CallbackQuery):
     await cb.answer()
 
 
-@dp.callback_query_handler(lambda c: c.data == "notify")
-async def cb_notify(cb: types.CallbackQuery):
+@dp.callback_query(F.data == "notify")
+async def cb_notify(cb: CallbackQuery):
     await cb.answer("Уведомления включены 🔔", show_alert=True)
 
 
-@dp.callback_query_handler(lambda c: c.data == "faq")
-async def cb_faq(cb: types.CallbackQuery):
-    await send_photo_safe(
-        cb.message, IMG["faq"],
-        "❓ <b>Частые вопросы</b>\n\nЭто демо-сервис заявок.\n"
-        "Все операции должны соответствовать законодательству."
-    )
+@dp.callback_query(F.data == "faq")
+async def cb_faq(cb: CallbackQuery):
+    await send_photo_safe(cb.message, IMG["faq"], "❓ <b>Частые вопросы</b>\n\nЭто демо-сервис заявок.\nВсе операции должны соответствовать законодательству.")
     await cb.answer()
 
 
-@dp.callback_query_handler(lambda c: c.data == "support")
-async def cb_support(cb: types.CallbackQuery):
+@dp.callback_query(F.data == "support")
+async def cb_support(cb: CallbackQuery):
     if not hasattr(dp, "support_mode"):
         dp.support_mode = {}
     dp.support_mode[cb.from_user.id] = True
-    await send_photo_safe(
-        cb.message, IMG["support"],
-        "💬 <b>Поддержка</b>\n\nНапишите ваш вопрос одним сообщением — админ ответит."
-    )
+    await send_photo_safe(cb.message, IMG["support"], "💬 <b>Поддержка</b>\n\nНапишите ваш вопрос одним сообщением — админ ответит.")
     await cb.answer()
 
 
-# ===== ОТВЕТ АДМИНА НА ПОДДЕРЖКУ =====
-@dp.callback_query_handler(lambda c: c.data.startswith("reply:"))
-async def cb_reply(cb: types.CallbackQuery):
+@dp.callback_query(F.data.startswith("reply:"))
+async def cb_reply(cb: CallbackQuery):
     if cb.from_user.id != ADMIN_ID:
         await cb.answer("Нет доступа", show_alert=True)
         return
@@ -563,9 +504,8 @@ async def cb_reply(cb: types.CallbackQuery):
     await cb.answer()
 
 
-# ===== ОДОБРЕНИЕ / ОТКЛОНЕНИЕ ЗАЯВОК =====
-@dp.callback_query_handler(lambda c: c.data.startswith("approve:"))
-async def cb_approve(cb: types.CallbackQuery):
+@dp.callback_query(F.data.startswith("approve:"))
+async def cb_approve(cb: CallbackQuery):
     if cb.from_user.id != ADMIN_ID:
         await cb.answer("Нет доступа", show_alert=True)
         return
@@ -583,8 +523,8 @@ async def cb_approve(cb: types.CallbackQuery):
     await cb.answer("Одобрено ✅")
 
 
-@dp.callback_query_handler(lambda c: c.data.startswith("reject:"))
-async def cb_reject(cb: types.CallbackQuery):
+@dp.callback_query(F.data.startswith("reject:"))
+async def cb_reject(cb: CallbackQuery):
     if cb.from_user.id != ADMIN_ID:
         await cb.answer("Нет доступа", show_alert=True)
         return
@@ -602,9 +542,8 @@ async def cb_reject(cb: types.CallbackQuery):
     await cb.answer("Отклонено ❌")
 
 
-# ===== ОДОБРЕНИЕ / ОТКЛОНЕНИЕ ВЫВОДА =====
-@dp.callback_query_handler(lambda c: c.data.startswith("w_approve:"))
-async def cb_w_approve(cb: types.CallbackQuery):
+@dp.callback_query(F.data.startswith("w_approve:"))
+async def cb_w_approve(cb: CallbackQuery):
     if cb.from_user.id != ADMIN_ID:
         await cb.answer("Нет доступа", show_alert=True)
         return
@@ -623,20 +562,15 @@ async def cb_w_approve(cb: types.CallbackQuery):
     )
     conn.commit()
     try:
-        await bot.send_message(
-            user_id,
-            f"✅ <b>Вывод #{wid} одобрен!</b>\n\n"
-            f"💸 Сумма: {amount}$\n"
-            f"💳 Кошелёк: <code>{address}</code>"
-        )
+        await bot.send_message(user_id, f"✅ <b>Вывод #{wid} одобрен!</b>\n\n💸 Сумма: {amount}$\n💳 Кошелёк: <code>{address}</code>", parse_mode="HTML")
     except Exception:
         pass
     await cb.message.edit_reply_markup(reply_markup=None)
     await cb.answer("Выплачено ✅")
 
 
-@dp.callback_query_handler(lambda c: c.data.startswith("w_reject:"))
-async def cb_w_reject(cb: types.CallbackQuery):
+@dp.callback_query(F.data.startswith("w_reject:"))
+async def cb_w_reject(cb: CallbackQuery):
     if cb.from_user.id != ADMIN_ID:
         await cb.answer("Нет доступа", show_alert=True)
         return
@@ -650,11 +584,7 @@ async def cb_w_reject(cb: types.CallbackQuery):
     cur.execute("UPDATE withdrawals SET status='rejected' WHERE id=?", (wid,))
     conn.commit()
     try:
-        await bot.send_message(
-            user_id,
-            f"❌ <b>Вывод #{wid} отклонён.</b>\n\n"
-            f"Сумма {amount}$ возвращена на баланс."
-        )
+        await bot.send_message(user_id, f"❌ <b>Вывод #{wid} отклонён.</b>\n\nСумма {amount}$ возвращена на баланс.", parse_mode="HTML")
     except Exception:
         pass
     await cb.message.edit_reply_markup(reply_markup=None)
@@ -662,8 +592,8 @@ async def cb_w_reject(cb: types.CallbackQuery):
 
 
 # ===== АДМИН-КОМАНДЫ =====
-@dp.message_handler(commands=["orders"])
-async def cmd_orders(m: types.Message):
+@dp.message(Command("orders"))
+async def cmd_orders(m: Message):
     if m.from_user.id != ADMIN_ID:
         return
     cur.execute("""
@@ -678,11 +608,11 @@ async def cmd_orders(m: types.Message):
     text = "📦 <b>Последние заявки</b>\n\n"
     for aid, name, status, data, created in rows:
         text += f"#{aid} — {name or '—'} — <i>{status}</i>\n{created}\n{data[:50]}\n\n"
-    await m.answer(text)
+    await m.answer(text, parse_mode="HTML")
 
 
-@dp.message_handler(commands=["withdrawals"])
-async def cmd_withdrawals(m: types.Message):
+@dp.message(Command("withdrawals"))
+async def cmd_withdrawals(m: Message):
     if m.from_user.id != ADMIN_ID:
         return
     cur.execute("""
@@ -696,29 +626,23 @@ async def cmd_withdrawals(m: types.Message):
         return
     text = "💸 <b>Заявки на вывод</b>\n\n"
     for wid, name, amount, address, status, created in rows:
-        text += (
-            f"#{wid} — {name or '—'} — {amount}$ — <i>{status}</i>\n"
-            f"{created}\n<code>{address}</code>\n\n"
-        )
-    await m.answer(text)
+        text += f"#{wid} — {name or '—'} — {amount}$ — <i>{status}</i>\n{created}\n<code>{address}</code>\n\n"
+    await m.answer(text, parse_mode="HTML")
 
 
-@dp.message_handler(commands=["add_offer"])
-async def cmd_add_offer(m: types.Message):
+@dp.message(Command("add_offer"))
+async def cmd_add_offer(m: Message):
     if m.from_user.id != ADMIN_ID:
         return
     parts = m.text.split(maxsplit=1)
     if len(parts) < 2 or "|" not in parts[1]:
-        await m.answer(
-            "Формат: <code>/add_offer Категория | Название | Цена | Холд | Инструкция | Картинка(URL)</code>"
-        )
+        await m.answer("Формат: <code>/add_offer Категория | Название | Цена | Холд | Инструкция | Картинка(URL)</code>", parse_mode="HTML")
         return
     f = [x.strip() for x in parts[1].split("|")]
     if len(f) < 2:
         await m.answer("Мало аргументов.")
         return
-    category = f[0]
-    title = f[1]
+    category, title = f[0], f[1]
     price = f[2] if len(f) > 2 else "0$"
     hold = f[3] if len(f) > 3 else "—"
     instr = f[4] if len(f) > 4 else ""
@@ -731,13 +655,13 @@ async def cmd_add_offer(m: types.Message):
     await m.answer(f"✅ Оффер «{title}» добавлен в категорию «{category}».")
 
 
-@dp.message_handler(commands=["add_balance"])
-async def cmd_add_balance(m: types.Message):
+@dp.message(Command("add_balance"))
+async def cmd_add_balance(m: Message):
     if m.from_user.id != ADMIN_ID:
         return
     parts = m.text.split(maxsplit=3)
     if len(parts) < 3:
-        await m.answer("Формат: <code>/add_balance user_id сумма комментарий</code>")
+        await m.answer("Формат: <code>/add_balance user_id сумма комментарий</code>", parse_mode="HTML")
         return
     try:
         uid = int(parts[1])
@@ -760,21 +684,66 @@ async def cmd_add_balance(m: types.Message):
         pass
 
 
-@dp.message_handler(commands=["ping"])
-async def cmd_ping(m: types.Message):
+@dp.message(Command("ping"))
+async def cmd_ping(m: Message):
     if m.from_user.id != ADMIN_ID:
         return
     await m.answer("🏓 Понг! Бот работает.")
 
 
 # ===== ОБЩИЙ ХЭНДЛЕР =====
-@dp.message_handler(
-    lambda m: not (m.text or "").startswith("/")
-    and (m.text or "") not in [
-        "📲 Подключить", "📋 Заявки", "👤 Профиль",
-        "💬 Поддержка", "🏠 Главная"
-    ]
-)
-async def save_app(m: types.Message):
+@dp.message(F.text)
+async def save_app(m: Message):
     uid = m.from_user.id
-    text = (m.text or m.caption or "").
+    text = (m.text or m.caption or "")
+
+    if text.startswith("/"):
+        return
+
+    # режим привязки кошелька
+    wallet_mode = getattr(dp, "wallet_mode", {})
+    if wallet_mode.get(uid):
+        wallet_mode.pop(uid, None)
+        if len(text) == 34 and text.startswith("T"):
+            cur.execute("INSERT OR REPLACE INTO wallets (user_id, address) VALUES (?,?)", (uid, text))
+            conn.commit()
+            await send_photo_safe(
+                m, IMG["wallet"],
+                f"✅ <b>Кошелёк привязан!</b>\n\n<code>{text}</code>"
+            )
+        else:
+            await m.answer("❌ Неверный адрес. TRC20 должен начинаться с T и быть 34 символа.")
+        return
+
+    # режим вывода
+    withdraw_mode = getattr(dp, "withdraw_mode", {})
+    if withdraw_mode.get(uid):
+        withdraw_mode.pop(uid, None)
+        try:
+            amount = int(text)
+        except ValueError:
+            await m.answer("❌ Введите число.")
+            return
+        wallet = get_wallet(uid)
+        cur.execute("SELECT balance FROM users WHERE user_id=?", (uid,))
+        row = cur.fetchone()
+        bal = row[0] if row else 0
+        if amount <= 0 or amount > bal:
+            await m.answer(f"❌ Недостаточно средств. Доступно: {bal}$")
+            return
+        cur.execute(
+            "INSERT INTO withdrawals (user_id, amount, address, created) VALUES (?,?,?,?)",
+            (uid, amount, wallet, now())
+        )
+        wid = cur.lastrowid
+        conn.commit()
+        await m.answer(f"✅ <b>Заявка на вывод #{wid} создана!</b>\nОжидайте подтверждения.", parse_mode="HTML")
+        try:
+            await bot.send_message(
+                ADMIN_ID,
+                f"💸 <b>Заявка на вывод #{wid}</b>\n"
+                f"👤 {m.from_user.full_name} (ID: {uid})\n"
+                f"💵 Сумма: {amount}$\n"
+                f"💳 Кошелёк: <code>{wallet}</code>",
+                reply_markup=admin_withdraw_kb(wid),
+                parse_mode="
