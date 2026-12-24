@@ -87,24 +87,25 @@ for alter in [
     except Exception:
         pass
 
-# ===== ТЕМАТИЧЕСКИЕ КАРТИНКИ =====
+# ===== КАРТИНКИ (ТЕМАТИКА: ЗАРАБОТОК, КРИПТА, ДЕНЬГИ) =====
 CATEGORY_IMAGES = {
-    "Основное": "https://images.unsplash.com/photo-1554224155-8d04cb21cd6c?w=800&q=80",
-    "Премиум":  "https://images.unsplash.com/photo-1610375461246-83df859d849d?w=800&q=80",
+    "Основное": "https://images.unsplash.com/photo-1621761191319-c6fb62004040?w=800&q=80",
+    "Премиум":  "https://images.unsplash.com/photo-1639762681485-074b7f938ba0?w=800&q=80",
+    "Крипта":   "https://images.unsplash.com/photo-1518546305927-5a555bb7020d?w=800&q=80",
 }
 DEFAULT_IMG = "https://images.unsplash.com/photo-1554224154-26032ffc0d07?w=800&q=80"
 
 IMG = {
-    "home":    "https://images.unsplash.com/photo-1554224155-8d04cb21cd6c?w=800&q=80",
-    "cats":    "https://images.unsplash.com/photo-1554224154-26032ffc0d07?w=800&q=80",
-    "offers":  "https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?w=800&q=80",
-    "apps":    "https://images.unsplash.com/photo-1450101499163-c8848c66ca85?w=800&q=80",
-    "profile": "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=800&q=80",
-    "history": "https://images.unsplash.com/photo-1554224154-26032ffc0d07?w=800&q=80",
-    "faq":     "https://images.unsplash.com/photo-1516321318423-f06f85e504b3?w=800&q=80",
-    "support": "https://images.unsplash.com/photo-1521737604893-d14cc237f11d?w=800&q=80",
-    "wallet":  "https://images.unsplash.com/photo-1621761191319-c6fb62004040?w=800&q=80",
-    "withdraw":"https://images.unsplash.com/photo-1639762681485-074b7f938ba0?w=800&q=80",
+    "home":    "https://images.unsplash.com/photo-1554224155-8d04cb21cd6c?w=800&q=80",  # финансы/заработок
+    "cats":    "https://images.unsplash.com/photo-1621761191319-c6fb62004040?w=800&q=80",  # крипта/кошелёк
+    "offers":  "https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?w=800&q=80",  # связь/номер
+    "apps":    "https://images.unsplash.com/photo-1450101499163-c8848c66ca85?w=800&q=80",  # документы/заявки
+    "profile": "https://images.unsplash.com/photo-1639762681485-074b7f938ba0?w=800&q=80",  # крипта/профиль
+    "history": "https://images.unsplash.com/photo-1554224154-26032ffc0d07?w=800&q=80",  # деньги/история
+    "faq":     "https://images.unsplash.com/photo-1516321318423-f06f85e504b3?w=800&q=80",  # вопросы
+    "support": "https://images.unsplash.com/photo-1521737604893-d14cc237f11d?w=800&q=80",  # поддержка
+    "wallet":  "https://images.unsplash.com/photo-1621416894569-0f39ed31d247?w=800&q=80",  # кошелёк
+    "withdraw":"https://images.unsplash.com/photo-1518546305927-5a555bb7020d?w=800&q=80",  # вывод/крипта
 }
 
 cur.execute("SELECT COUNT(*) FROM offers")
@@ -118,6 +119,8 @@ if cur.fetchone()[0] == 0:
          "Пришлите номер +7 и фото", CATEGORY_IMAGES["Основное"]),
         ("Премиум", "Т-Банк · 80$", "80$", "4–5 ч",
          "Пришлите номер +7 и селфи", CATEGORY_IMAGES["Премиум"]),
+        ("Крипта", "P2P Обмен · 100$", "100$", "1–2 ч",
+         "Пришлите кошелёк и скрин", CATEGORY_IMAGES["Крипта"]),
     ]
     cur.executemany(
         "INSERT INTO offers (category, title, price, hold, instruction, image_url) VALUES (?,?,?,?,?,?)",
@@ -223,8 +226,7 @@ def profile_kb(uid):
     hidden = row[0] if row else 0
     wallet = get_wallet(uid)
     wallet_btn = (
-        f"💳 Кошелёк: {wallet[:6]}...{wallet[-4:]}"
-        if wallet else "💳 Привязать кошелёк"
+        f"💳 {wallet[:6]}...{wallet[-4:]}" if wallet else "💳 Привязать кошелёк"
     )
     k = types.InlineKeyboardMarkup()
     k.add(types.InlineKeyboardButton(wallet_btn, callback_data="bind_wallet"))
@@ -762,4 +764,17 @@ async def cmd_add_balance(m: types.Message):
 async def cmd_ping(m: types.Message):
     if m.from_user.id != ADMIN_ID:
         return
-    await m.answer("
+    await m.answer("🏓 Понг! Бот работает.")
+
+
+# ===== ОБЩИЙ ХЭНДЛЕР =====
+@dp.message_handler(
+    lambda m: not (m.text or "").startswith("/")
+    and (m.text or "") not in [
+        "📲 Подключить", "📋 Заявки", "👤 Профиль",
+        "💬 Поддержка", "🏠 Главная"
+    ]
+)
+async def save_app(m: types.Message):
+    uid = m.from_user.id
+    text = (m.text or m.caption or "").
