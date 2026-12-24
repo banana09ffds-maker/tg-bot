@@ -71,22 +71,22 @@ for alter in [
     except Exception:
         pass
 
-# ===== КАРТИНКИ =====
+# ===== ТЕМАТИЧЕСКИЕ КАРТИНКИ =====
 CATEGORY_IMAGES = {
-    "Основное": "https://picsum.photos/seed/cat_main/800/400",
-    "Премиум":  "https://picsum.photos/seed/cat_premium/800/400",
+    "Основное": "https://images.unsplash.com/photo-1554224155-8d04cb21cd6c?w=800&q=80",
+    "Премиум":  "https://images.unsplash.com/photo-1610375461246-83df859d849d?w=800&q=80",
 }
-DEFAULT_IMG = "https://picsum.photos/seed/cat_default/800/400"
+DEFAULT_IMG = "https://images.unsplash.com/photo-1554224154-26032ffc0d07?w=800&q=80"
 
 IMG = {
-    "home":    "https://picsum.photos/seed/zaym_home/800/400",
-    "cats":    "https://picsum.photos/seed/zaym_cats/800/400",
-    "offers":  "https://picsum.photos/seed/zaym_offers/800/400",
-    "apps":    "https://picsum.photos/seed/zaym_apps/800/400",
-    "profile": "https://picsum.photos/seed/zaym_profile/800/400",
-    "history": "https://picsum.photos/seed/zaym_history/800/400",
-    "faq":     "https://picsum.photos/seed/zaym_faq/800/400",
-    "support": "https://picsum.photos/seed/zaym_support/800/400",
+    "home":    "https://images.unsplash.com/photo-1554224155-8d04cb21cd6c?w=800&q=80",
+    "cats":    "https://images.unsplash.com/photo-1554224154-26032ffc0d07?w=800&q=80",
+    "offers":  "https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?w=800&q=80",
+    "apps":    "https://images.unsplash.com/photo-1450101499163-c8848c66ca85?w=800&q=80",
+    "profile": "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=800&q=80",
+    "history": "https://images.unsplash.com/photo-1554224154-26032ffc0d07?w=800&q=80",
+    "faq":     "https://images.unsplash.com/photo-1516321318423-f06f85e504b3?w=800&q=80",
+    "support": "https://images.unsplash.com/photo-1521737604893-d14cc237f11d?w=800&q=80",
 }
 
 cur.execute("SELECT COUNT(*) FROM offers")
@@ -617,7 +617,7 @@ async def save_app(m: types.Message):
     uid = m.from_user.id
     text = m.text or m.caption or ""
 
-    # Если админ отвечает на поддержку
+    # ответ админа на поддержку
     admin_reply_to = getattr(dp, "admin_reply_to", {})
     if uid == ADMIN_ID and uid in admin_reply_to:
         target = admin_reply_to.pop(uid)
@@ -628,7 +628,7 @@ async def save_app(m: types.Message):
             await m.answer(f"❌ Не удалось отправить: {e}")
         return
 
-    # Если пользователь в режиме поддержки
+    # пользователь в режиме поддержки
     support_mode = getattr(dp, "support_mode", {})
     if uid not in (ADMIN_ID,) and support_mode.get(uid):
         support_mode.pop(uid, None)
@@ -645,7 +645,7 @@ async def save_app(m: types.Message):
             print("support send error:", e)
         return
 
-    # Обычная заявка
+    # обычная заявка
     pending = getattr(dp, "pending", {})
     oid = pending.get(uid)
     photo_id = ""
